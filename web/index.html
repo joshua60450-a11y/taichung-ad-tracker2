@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台中建案廣告情報站｜FB・IG・Threads 付費廣告自動追蹤與訴求分析</title>
+  <meta name="description" content="個人專屬免費台中建案社群廣告追蹤系統，每天台灣時間 10:00 與 18:00 自動追蹤 Meta 廣告檔案庫並以 AI 分析捷運、公園、總價、低付款等廣告訴求。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">中</div>
+        <div class="brand-text">
+          <h1>台中建案廣告情報站</h1>
+          <p class="brand-sub">
+            <span>Meta 付費廣告追蹤（FB / IG / Threads）</span>
+            <span class="sep">·</span>
+            <span id="header-sync-status">排程 10:00 / 18:00 台灣時間</span>
+          </p>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主要導覽">
+        <button type="button" class="nav-btn active" data-view="overview" id="nav-overview">總覽分析</button>
+        <button type="button" class="nav-btn" data-view="library" id="nav-library">
+          廣告素材庫 <span class="nav-count" id="nav-library-count">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="projects" id="nav-projects">建案競品</button>
+        <button type="button" class="nav-btn" data-view="saved" id="nav-saved">
+          我的收藏 <span class="nav-count" id="nav-saved-count">0</span>
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="btn-secondary" id="btn-export-csv" title="匯出目前篩選結果為 CSV">
+          匯出 CSV
+        </button>
+        <button type="button" class="btn-ghost" id="btn-system-info" title="查看免費自動化架構與同步狀態">
+          排程與設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- 範例資料提示條（正式接上 GitHub Actions 後會自動隱藏） -->
+    <div id="sample-banner" class="sample-banner hidden" role="status">
+      <div class="sample-banner-text">
+        <strong>展示模式（預載 16 筆台中建案範例資料）</strong>：你可以立即體驗所有篩選、訴求統計、建案 A/B 測試比較與收藏筆記功能。部署至你的免費 GitHub 帳號後，系統將於每天台灣時間 10:00 與 18:00 自動更新真實廣告資料。
+      </div>
+      <button type="button" class="btn-text" id="btn-open-guide-from-banner">查看 0 元部署步驟 →</button>
+    </div>
+
+    <!-- ==================== VIEW 1: 總覽分析 ==================== -->
+    <section id="view-overview" class="view-section active" aria-labelledby="overview-heading">
+      <div class="section-intro">
+        <div>
+          <h2 id="overview-heading">市場投放總覽</h2>
+          <p class="section-desc">點擊下方任一「廣告訴求」或「行政區」長條圖，即可直接進入素材庫查看對應廣告。</p>
+        </div>
+        <div class="last-updated-pill" id="last-updated-display">最後同步：--</div>
+      </div>
+
+      <!-- KPI 指標列 -->
+      <div class="kpi-strip" id="kpi-strip">
+        <article class="kpi-card">
+          <span class="kpi-label">活躍建案廣告</span>
+          <strong class="kpi-value" id="kpi-total-ads">0</strong>
+          <span class="kpi-meta" id="kpi-new-count">上次排程新增 0 則</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">追蹤建案數</span>
+          <strong class="kpi-value" id="kpi-total-projects">0</strong>
+          <span class="kpi-meta" id="kpi-district-coverage">涵蓋 0 個台中行政區</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">最熱門主訴求</span>
+          <strong class="kpi-value kpi-value-text" id="kpi-top-appeal">--</strong>
+          <span class="kpi-meta" id="kpi-top-appeal-share">佔比 0%</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">平均投放天數</span>
+          <strong class="kpi-value" id="kpi-avg-days">0</strong>
+          <span class="kpi-meta" id="kpi-max-days">最長已投放 0 天</span>
+        </article>
+      </div>
+
+      <!-- 圖表雙欄 -->
+      <div class="analytics-grid">
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>廣告訴求熱度分佈（含主・次訴求）</h3>
+              <p class="panel-sub">點擊訴求直接篩選素材</p>
+            </div>
+            <div class="toggle-group" role="group" aria-label="訴求統計範圍">
+              <button type="button" class="toggle-btn active" id="appeal-mode-all" data-mode="all">全部標籤</button>
+              <button type="button" class="toggle-btn" id="appeal-mode-primary" data-mode="primary">僅主訴求</button>
+            </div>
+          </div>
+          <div id="chart-appeals" class="bar-chart"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>台中各行政區投放熱度</h3>
+              <p class="panel-sub">點擊行政區直接篩選素材</p>
+            </div>
+          </div>
+          <div id="chart-districts" class="bar-chart"></div>
+        </section>
+      </div>
+
+      <!-- 第二排：平台分佈 + 長青主力廣告 Top 5 -->
+      <div class="analytics-grid secondary-grid">
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>投放平台與素材結構</h3>
+              <p class="panel-sub">FB / IG / Threads 版位與導流方式</p>
+            </div>
+          </div>
+          <div id="chart-platforms" class="mini-breakdown"></div>
+          <div class="divider"></div>
+          <h4 class="sub-heading">導流方式（CTA）</h4>
+          <div id="chart-cta" class="tag-stat-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>長青主力廣告 Top 5（投放天數最長）</h3>
+              <p class="panel-sub">投放越久通常代表轉換成效越穩定，值得重點拆解</p>
+            </div>
+            <button type="button" class="btn-text" id="btn-see-all-longest">看全部排序 →</button>
+          </div>
+          <div id="top-evergreen-list" class="evergreen-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: 廣告素材庫 ==================== -->
+    <section id="view-library" class="view-section" aria-labelledby="library-heading">
+      <div class="section-intro">
+        <div>
+          <h2 id="library-heading">廣告素材庫</h2>
+          <p class="section-desc" id="library-result-summary">共顯示 0 則台中建案付費廣告</p>
+        </div>
+        <button type="button" class="btn-text hidden" id="btn-reset-filters">清除所有篩選條件</button>
+      </div>
+
+      <!-- 多條件篩選列 -->
+      <div class="filter-panel">
+        <div class="filter-row-top">
+          <div class="search-box">
+            <label for="filter-search" class="sr-only">搜尋關鍵字</label>
+            <input
+              type="search"
+              id="filter-search"
+              placeholder="搜尋建案名、建商、重劃區、文案或價格（例如：低首付、十四期、富宇）..."
+            />
+          </div>
+
+          <div class="filter-controls">
+            <select id="filter-district" aria-label="篩選台中行政區">
+              <option value="">全部行政區</option>
+            </select>
+
+            <select id="filter-platform" aria-label="篩選投放平台">
+              <option value="">全部平台 (FB/IG/Threads)</option>
+              <option value="Facebook">Facebook</option>
+              <option value="Instagram">Instagram</option>
+              <option value="Threads">Threads</option>
+            </select>
+
+            <select id="filter-sort" aria-label="排序方式">
+              <option value="newest">最新上線優先</option>
+              <option value="longest">投放天數最長（長青素材）</option>
+              <option value="project">依建案名稱分組</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="filter-appeals-row">
+          <span class="filter-label">訴求篩選：</span>
+          <div id="appeal-filter-chips" class="chip-list" role="group" aria-label="廣告訴求篩選"></div>
+        </div>
+      </div>
+
+      <!-- 廣告卡片牆 -->
+      <div id="ad-card-grid" class="ad-grid"></div>
+      <div id="library-empty-state" class="empty-state hidden">
+        <p>目前沒有符合條件的建案廣告。</p>
+        <button type="button" class="btn-secondary" id="btn-empty-reset">重設篩選條件</button>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: 建案競品總覽 ==================== -->
+    <section id="view-projects" class="view-section" aria-labelledby="projects-heading">
+      <div class="section-intro">
+        <div>
+          <h2 id="projects-heading">建案競品總覽</h2>
+          <p class="section-desc">自動依建案分組，快速看出同一建案正在測試哪些不同訴求與素材（A/B Test 洞察）。</p>
+        </div>
+      </div>
+      <div id="projects-grid" class="projects-grid"></div>
+    </section>
+
+    <!-- ==================== VIEW 4: 我的收藏 ==================== -->
+    <section id="view-saved" class="view-section" aria-labelledby="saved-heading">
+      <div class="section-intro">
+        <div>
+          <h2 id="saved-heading">我的收藏與個人筆記</h2>
+          <p class="section-desc">所有收藏與筆記皆儲存於本機瀏覽器（免伺服器、免帳號），並支援 JSON 備份還原。</p>
+        </div>
+        <div class="saved-actions">
+          <button type="button" class="btn-secondary" id="btn-export-notes">備份筆記 JSON</button>
+          <label class="btn-ghost file-label">
+            還原筆記 JSON
+            <input type="file" id="input-import-notes" accept=".json" hidden />
+          </label>
+        </div>
+      </div>
+      <div id="saved-card-grid" class="ad-grid"></div>
+      <div id="saved-empty-state" class="empty-state hidden">
+        <p>你還沒有收藏任何廣告。在素材庫中點擊卡片右上角的「收藏」即可加入這裡並寫下研究筆記。</p>
+        <button type="button" class="btn-secondary" id="btn-go-library">前往瀏覽廣告素材庫</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 廣告詳情與筆記彈窗 ==================== -->
+  <div id="ad-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <div class="modal-meta-top" id="modal-location"></div>
+          <h3 id="modal-title">建案名稱</h3>
+        </div>
+        <button type="button" class="modal-close" id="btn-close-modal" aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="modal-media-container" class="modal-media hidden"></div>
+        <div class="modal-specs-grid" id="modal-specs"></div>
+
+        <div class="modal-block">
+          <h4>AI 策略點評</h4>
+          <p id="modal-ai-summary" class="ai-callout"></p>
+        </div>
+
+        <div class="modal-block">
+          <h4>訴求標籤（主訴求＋次訴求）</h4>
+          <div id="modal-appeals" class="tag-row"></div>
+        </div>
+
+        <div class="modal-block">
+          <h4>完整廣告文案</h4>
+          <pre id="modal-copy" class="ad-copy-full"></pre>
+        </div>
+
+        <div class="modal-block">
+          <label for="modal-note-input" class="note-label">我的研究筆記（自動儲存）</label>
+          <textarea
+            id="modal-note-input"
+            rows="3"
+            placeholder="記錄這支廣告的切角靈感、主打客群或競品觀察..."
+          ></textarea>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" id="modal-bookmark-btn">加入收藏</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn-secondary" id="modal-copy-link-btn" title="若預覽視窗阻擋直接開啟 Facebook，可複製連結後貼到瀏覽器新分頁">
+            複製連結
+          </button>
+          <a id="modal-meta-link" href="#" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn-primary">
+            前往 Meta 廣告檔案庫 ↗
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 免費自動化架構與設定彈窗 ==================== -->
+  <div id="system-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="system-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <div class="modal-meta-top">100% 免費個人架構（$0 / 月）</div>
+          <h3 id="system-modal-title">自動化排程與系統狀態</h3>
+        </div>
+        <button type="button" class="modal-close" id="btn-close-system-modal" aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="system-status-grid" id="system-status-grid"></div>
+
+        <div class="modal-block">
+          <h4>免費技術架構運作方式</h4>
+          <ol class="setup-steps">
+            <li><strong>定時排程（GitHub Actions 免費額度）</strong>：每天台灣時間 <code>10:00</code> 與 <code>18:00</code>（UTC <code>02:00</code> & <code>10:00</code>）自動喚醒執行。</li>
+            <li><strong>付費廣告抓取（Meta Ad Library）</strong>：僅抓有下廣告的貼文，支援免費官方 Graph API 或無需 Token 的 Playwright 公開檔案庫抓取。</li>
+            <li><strong>AI 多模態分類（Google Gemini API 免費額度）</strong>：同時分析文案與圖片文字，過濾非台中建案並輸出主/次訴求標籤。</li>
+            <li><strong>資料儲存與網站託管（Git + GitHub Pages 免費）</strong>：自動將結果去重寫入 <code>ads.json</code> 並重新部署本網站，零資料庫維護費。</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" id="btn-close-system-ok">我知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "taichung-ad-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "免費個人版台中建案社群廣告（FB / IG / Threads）自動追蹤與 AI 訴求分析系統",
+  "scripts": {
+    "track": "node scripts/pipeline.mjs",
+    "track:dry": "DRY_RUN=true node scripts/pipeline.mjs",
+    "clean": "node scripts/clean-non-taichung.mjs",
+    "serve": "npx --yes serve web -l 3000"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "playwright": "^1.50.0"
+  }
+}
