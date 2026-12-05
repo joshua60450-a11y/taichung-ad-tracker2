@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>台中建案廣告情報站｜FB・IG・Threads 付費廣告自動追蹤與訴求分析</title>
   <meta name="description" content="個人專屬免費台中建案社群廣告追蹤系統，每天台灣時間 10:00 與 18:00 自動追蹤 Meta 廣告檔案庫並以 AI 分析捷運、公園、總價、低付款等廣告訴求。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -195,6 +195,9 @@
 
       <!-- 廣告卡片牆 -->
       <div id="ad-card-grid" class="ad-grid"></div>
+      <div id="library-load-more-wrap" class="load-more-wrap hidden">
+        <button type="button" class="btn-secondary load-more-btn" id="btn-load-more-ads">載入更多廣告</button>
+      </div>
       <div id="library-empty-state" class="empty-state hidden">
         <p>目前沒有符合條件的建案廣告。</p>
         <button type="button" class="btn-secondary" id="btn-empty-reset">重設篩選條件</button>
@@ -210,6 +213,9 @@
         </div>
       </div>
       <div id="projects-grid" class="projects-grid"></div>
+      <div id="projects-load-more-wrap" class="load-more-wrap hidden">
+        <button type="button" class="btn-secondary load-more-btn" id="btn-load-more-projects">載入更多建案</button>
+      </div>
     </section>
 
     <!-- ==================== VIEW 4: 我的收藏 ==================== -->

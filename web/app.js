@@ -4,6 +4,7 @@
 
 const STORAGE_BOOKMARKS = 'tc_ad_tracker_bookmarks_v1';
 const STORAGE_NOTES = 'tc_ad_tracker_notes_v1';
+const PAGE_SIZE = 24;
 
 const state = {
   meta: {},
@@ -17,6 +18,10 @@ const state = {
     appeal: '',
     sort: 'newest',
   },
+  libraryList: [],
+  libraryRenderedCount: 0,
+  projectsList: [],
+  projectsRenderedCount: 0,
   bookmarks: new Set(),
   notes: {},
   currentModalAdId: null,
@@ -310,16 +315,19 @@ function createAdCardHtml(ad) {
   const copyText = (ad.ad_copy || '').trim();
   const isLongCopy = copyText.length > 110 || copyText.split('\n').length > 4;
 
-  // 完整不裁切的圖片或影片區塊
+  // 完整不裁切的圖片或影片區塊（影片改為輕量點擊載入，避免 iPhone 同時建立上百個影片解碼器卡頓）
   let mediaHtml = '';
   if (ad.video_url) {
+    const posterContent = ad.image_url
+      ? `<img class="ad-media-img" src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(
+          displayName
+        )} 影片預覽圖" loading="lazy" decoding="async" />`
+      : `<div class="video-poster-fallback">短影音廣告素材</div>`;
     mediaHtml = `
-      <div class="ad-media-wrap ad-media-video-wrap">
-        <video class="ad-media-video" controls playsinline preload="metadata" referrerpolicy="no-referrer" ${
-          ad.image_url ? `poster="${escapeHtml(ad.image_url)}"` : ''
-        }>
-          <source src="${escapeHtml(ad.video_url)}" type="video/mp4" />
-        </video>
+      <div class="ad-media-wrap ad-media-video-wrap" data-video-src="${escapeHtml(ad.video_url)}" data-video-poster="${escapeHtml(
+      ad.image_url || ''
+    )}">
+        ${posterContent}
         <button type="button" class="video-play-overlay" data-play-video aria-label="播放影片">▶ 播放影片</button>
       </div>
     `;
@@ -328,7 +336,7 @@ function createAdCardHtml(ad) {
       <div class="ad-media-wrap">
         <img class="ad-media-img" src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(
       displayName
-    )} 廣告原圖" loading="lazy" data-open-ad="${escapeHtml(ad.ad_id)}" />
+    )} 廣告原圖" loading="lazy" decoding="async" data-open-ad="${escapeHtml(ad.ad_id)}" />
       </div>
     `;
   } else {
@@ -457,15 +465,34 @@ function bindCardEvents(container) {
   });
   container.querySelectorAll('[data-play-video]').forEach((btn) => {
     const wrap = btn.closest('.ad-media-video-wrap');
-    const video = wrap?.querySelector('video');
-    if (!video) return;
+    if (!wrap) return;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const src = wrap.dataset.videoSrc;
+      const poster = wrap.dataset.videoPoster;
+      if (!src) return;
+
+      // 暫停頁面上其他正在播放的影片，節省手機記憶體
+      document.querySelectorAll('video').forEach((v) => {
+        try {
+          v.pause();
+        } catch {}
+      });
+
+      const video = document.createElement('video');
+      video.className = 'ad-media-video';
+      video.controls = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.setAttribute('referrerpolicy', 'no-referrer');
+      if (poster) video.poster = poster;
+      video.src = src;
+
+      wrap.innerHTML = '';
+      wrap.appendChild(video);
       video.play().catch(() => {});
     });
-    video.addEventListener('play', () => btn.classList.add('hidden'));
-    video.addEventListener('pause', () => btn.classList.remove('hidden'));
-    video.addEventListener('ended', () => btn.classList.remove('hidden'));
   });
 }
 
@@ -540,25 +567,143 @@ function resetFilters(shouldRender = true) {
   if (shouldRender) renderLibrary();
 }
 
+function appendMoreLibraryCards() {
+  const grid = document.getElementById('ad-card-grid');
+  const loadWrap = document.getElementById('library-load-more-wrap');
+  const loadBtn = document.getElementById('btn-load-more-ads');
+
+  const start = state.libraryRenderedCount;
+  const end = Math.min(start + PAGE_SIZE, state.libraryList.length);
+  if (start >= end) {
+    loadWrap?.classList.add('hidden');
+    return;
+  }
+
+  const chunkHtml = state.libraryList.slice(start, end).map(createAdCardHtml).join('');
+  const temp = document.createElement('div');
+  temp.innerHTML = chunkHtml;
+  const fragment = document.createDocumentFragment();
+  while (temp.firstElementChild) {
+    const card = temp.firstElementChild;
+    bindCardEvents(card);
+    fragment.appendChild(card);
+  }
+  grid.appendChild(fragment);
+  state.libraryRenderedCount = end;
+
+  if (end < state.libraryList.length) {
+    loadWrap?.classList.remove('hidden');
+    if (loadBtn) {
+      loadBtn.textContent = `載入更多廣告（已顯示 ${end} / ${state.libraryList.length} 則）`;
+    }
+  } else {
+    loadWrap?.classList.add('hidden');
+  }
+}
+
 function renderLibrary() {
   const list = getFilteredAds();
   const grid = document.getElementById('ad-card-grid');
   const empty = document.getElementById('library-empty-state');
+  const loadWrap = document.getElementById('library-load-more-wrap');
 
-  document.getElementById('library-result-summary').textContent = `共顯示 ${list.length} 則台中建案付費廣告（總庫 ${state.ads.length} 則）`;
+  state.libraryList = list;
+  state.libraryRenderedCount = 0;
 
+  document.getElementById('library-result-summary').textContent = `共符合 ${list.length} 則台中建案付費廣告（總庫 ${state.ads.length} 則）`;
+
+  grid.innerHTML = '';
   if (list.length === 0) {
-    grid.innerHTML = '';
     empty.classList.remove('hidden');
+    loadWrap?.classList.add('hidden');
     return;
   }
 
   empty.classList.add('hidden');
-  grid.innerHTML = list.map(createAdCardHtml).join('');
-  bindCardEvents(grid);
+  appendMoreLibraryCards();
 }
 
 // ==================== 渲染：建案競品總覽 ====================
+
+function createProjectCardHtml(p) {
+  const maxDays = Math.max(...p.ads.map((a) => a.days_active || 1));
+  const allAppeals = [...new Set(p.ads.flatMap((a) => [a.primary_appeal, ...(a.secondary_appeals || [])]))];
+  const platforms = [...new Set(p.ads.flatMap((a) => a.platforms || []))];
+
+  return `
+    <article class="project-card">
+      <div class="project-card-head">
+        <div>
+          <h3>${escapeHtml(p.project_name)}</h3>
+          <div class="project-card-meta">${escapeHtml(p.developer)}｜${escapeHtml(p.district)}・${escapeHtml(
+    p.zone
+  )}</div>
+        </div>
+        <span class="days-badge ${p.ads.length > 1 ? 'hot' : ''}">
+          ${p.ads.length} 支廣告${p.ads.length > 1 ? '（多切角）' : ''}
+        </span>
+      </div>
+
+      <div class="project-stats">
+        <span>最長投放：<strong>${maxDays} 天</strong></span>
+        <span>投放版位：<strong>${platforms.join(' / ')}</strong></span>
+      </div>
+
+      <div>
+        <div class="filter-label" style="margin-bottom:6px">測試中的廣告訴求：</div>
+        <div class="tag-row">
+          ${allAppeals.map((a) => `<span class="appeal-pill secondary">${escapeHtml(a)}</span>`).join('')}
+        </div>
+      </div>
+
+      <div style="margin-top:auto; padding-top:6px;">
+        <button type="button" class="btn-secondary" data-filter-project="${escapeHtml(p.project_name)}">
+          檢視此建案所有廣告 →
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+function appendMoreProjectCards() {
+  const grid = document.getElementById('projects-grid');
+  const loadWrap = document.getElementById('projects-load-more-wrap');
+  const loadBtn = document.getElementById('btn-load-more-projects');
+
+  const start = state.projectsRenderedCount;
+  const end = Math.min(start + PAGE_SIZE, state.projectsList.length);
+  if (start >= end) {
+    loadWrap?.classList.add('hidden');
+    return;
+  }
+
+  const temp = document.createElement('div');
+  temp.innerHTML = state.projectsList.slice(start, end).map(createProjectCardHtml).join('');
+  const fragment = document.createDocumentFragment();
+  while (temp.firstElementChild) {
+    const card = temp.firstElementChild;
+    card.querySelectorAll('[data-filter-project]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        resetFilters(false);
+        state.filters.search = btn.dataset.filterProject;
+        syncFilterInputs();
+        switchView('library');
+      });
+    });
+    fragment.appendChild(card);
+  }
+  grid.appendChild(fragment);
+  state.projectsRenderedCount = end;
+
+  if (end < state.projectsList.length) {
+    loadWrap?.classList.remove('hidden');
+    if (loadBtn) {
+      loadBtn.textContent = `載入更多建案（已顯示 ${end} / ${state.projectsList.length} 個）`;
+    }
+  } else {
+    loadWrap?.classList.add('hidden');
+  }
+}
 
 function renderProjects() {
   const grouped = new Map();
@@ -575,59 +720,12 @@ function renderProjects() {
     grouped.get(ad.project_name).ads.push(ad);
   }
 
-  const projects = [...grouped.values()].sort((a, b) => b.ads.length - a.ads.length);
+  state.projectsList = [...grouped.values()].sort((a, b) => b.ads.length - a.ads.length);
+  state.projectsRenderedCount = 0;
+
   const grid = document.getElementById('projects-grid');
-
-  grid.innerHTML = projects
-    .map((p) => {
-      const maxDays = Math.max(...p.ads.map((a) => a.days_active || 1));
-      const allAppeals = [...new Set(p.ads.flatMap((a) => [a.primary_appeal, ...(a.secondary_appeals || [])]))];
-      const platforms = [...new Set(p.ads.flatMap((a) => a.platforms || []))];
-
-      return `
-        <article class="project-card">
-          <div class="project-card-head">
-            <div>
-              <h3>${escapeHtml(p.project_name)}</h3>
-              <div class="project-card-meta">${escapeHtml(p.developer)}｜${escapeHtml(p.district)}・${escapeHtml(
-        p.zone
-      )}</div>
-            </div>
-            <span class="days-badge ${p.ads.length > 1 ? 'hot' : ''}">
-              ${p.ads.length} 支活躍廣告${p.ads.length > 1 ? '（多切角測試中）' : ''}
-            </span>
-          </div>
-
-          <div class="project-stats">
-            <span>最長投放：<strong>${maxDays} 天</strong></span>
-            <span>投放版位：<strong>${platforms.join(' / ')}</strong></span>
-          </div>
-
-          <div>
-            <div class="filter-label" style="margin-bottom:6px">測試中的廣告訴求：</div>
-            <div class="tag-row">
-              ${allAppeals.map((a) => `<span class="appeal-pill secondary">${escapeHtml(a)}</span>`).join('')}
-            </div>
-          </div>
-
-          <div style="margin-top:auto; padding-top:6px;">
-            <button type="button" class="btn-secondary" data-filter-project="${escapeHtml(p.project_name)}">
-              檢視此建案所有廣告 →
-            </button>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
-
-  grid.querySelectorAll('[data-filter-project]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      resetFilters(false);
-      state.filters.search = btn.dataset.filterProject;
-      syncFilterInputs();
-      switchView('library');
-    });
-  });
+  grid.innerHTML = '';
+  appendMoreProjectCards();
 }
 
 // ==================== 渲染：我的收藏 ====================
@@ -853,10 +951,12 @@ function bindGlobalEvents() {
     switchView('library');
   });
 
+  let searchTimer = null;
   document.getElementById('filter-search').addEventListener('input', (e) => {
     state.filters.search = e.target.value;
     syncFilterInputs();
-    renderLibrary();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => renderLibrary(), 160);
   });
   document.getElementById('filter-district').addEventListener('change', (e) => {
     state.filters.district = e.target.value;
@@ -872,6 +972,29 @@ function bindGlobalEvents() {
     state.filters.sort = e.target.value;
     renderLibrary();
   });
+
+  document.getElementById('btn-load-more-ads')?.addEventListener('click', appendMoreLibraryCards);
+  document.getElementById('btn-load-more-projects')?.addEventListener('click', appendMoreProjectCards);
+
+  if ('IntersectionObserver' in window) {
+    const autoLoadObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          if (entry.target.id === 'library-load-more-wrap' && state.activeView === 'library') {
+            appendMoreLibraryCards();
+          } else if (entry.target.id === 'projects-load-more-wrap' && state.activeView === 'projects') {
+            appendMoreProjectCards();
+          }
+        }
+      },
+      { rootMargin: '420px' }
+    );
+    const libSentinel = document.getElementById('library-load-more-wrap');
+    const projSentinel = document.getElementById('projects-load-more-wrap');
+    if (libSentinel) autoLoadObserver.observe(libSentinel);
+    if (projSentinel) autoLoadObserver.observe(projSentinel);
+  }
 
   document.getElementById('btn-reset-filters').addEventListener('click', () => resetFilters(true));
   document.getElementById('btn-empty-reset').addEventListener('click', () => resetFilters(true));
@@ -960,7 +1083,6 @@ async function init() {
     updateNavCounts();
     populateFilterOptions();
     renderOverview();
-    renderLibrary();
   } catch (err) {
     console.error(err);
     document.getElementById('kpi-strip').innerHTML = `<div class="panel">資料載入失敗：${escapeHtml(
