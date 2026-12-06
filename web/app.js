@@ -17,6 +17,8 @@ const state = {
     platform: '',
     appeal: '',
     sort: 'newest',
+    projectName: '',
+    pageId: '',
   },
   libraryList: [],
   libraryRenderedCount: 0,
@@ -73,13 +75,180 @@ function formatTaiwanTime(isoStr) {
   return isoStr.slice(0, 16).replace('T', ' ') + ' (台灣時間)';
 }
 
+// ==================== 建案專屬連結與比對工具 ====================
+
+let multiProjectPageIds = new Set();
+
+function rebuildProjectIndex() {
+  const pageProjects = new Map();
+  for (const ad of state.ads) {
+    const pid = ad.page_id ? String(ad.page_id) : '';
+    if (!pid) continue;
+    const norm = (ad.project_name || '').replace(/\s+/g, '').toLowerCase();
+    if (!norm || norm === '未命名建案' || norm === '未知建案') continue;
+    if (!pageProjects.has(pid)) pageProjects.set(pid, new Set());
+    pageProjects.get(pid).add(norm);
+  }
+  multiProjectPageIds = new Set(
+    [...pageProjects.entries()].filter(([, names]) => names.size > 1).map(([pid]) => pid)
+  );
+}
+
+function getCanonicalProjectName(ad) {
+  return (ad.project_name && ad.project_name !== '未命名建案' ? ad.project_name : ad.page_name) || '未知建案';
+}
+
+function getProjectLinkParams(ad) {
+  const canonicalName = getCanonicalProjectName(ad);
+  const pid = ad.page_id ? String(ad.page_id) : '';
+  const hasRealProjectName = Boolean(ad.project_name && ad.project_name !== '未命名建案' && ad.project_name !== '未知建案');
+  const isMultiProjectPage = Boolean(pid && multiProjectPageIds.has(pid) && hasRealProjectName);
+  return {
+    name: canonicalName,
+    pageId: isMultiProjectPage ? '' : pid,
+    isMultiProjectPage,
+    rawPageId: pid,
+  };
+}
+
+function matchesProjectFilter(ad, projectName, pageId) {
+  if (pageId && ad.page_id && String(ad.page_id) === String(pageId)) return true;
+  if (projectName) {
+    const target = projectName.trim().toLowerCase();
+    const pName = (ad.project_name || '').trim().toLowerCase();
+    const pgName = (ad.page_name || '').trim().toLowerCase();
+    if (pName === target || pgName === target) return true;
+  }
+  return false;
+}
+
+function getProjectAdCountByParams(projectName, pageId = '') {
+  return state.ads.filter((item) => matchesProjectFilter(item, projectName, pageId)).length;
+}
+
+function getProjectAdCount(ad) {
+  const { name, pageId } = getProjectLinkParams(ad);
+  return getProjectAdCountByParams(name, pageId);
+}
+
+function buildProjectUrl(name, pageId = '') {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  if (name) url.searchParams.set('project', name);
+  if (pageId) url.searchParams.set('page_id', String(pageId));
+  return url.toString();
+}
+
+function buildProjectHref(name, pageId = '') {
+  const params = new URLSearchParams();
+  if (name) params.set('project', name);
+  if (pageId) params.set('page_id', String(pageId));
+  return `?${params.toString()}`;
+}
+
+function syncUrlWithProjectFilter(pushHistory = true) {
+  try {
+    const url = new URL(window.location.href);
+    const prevSearch = url.search;
+    if (state.filters.projectName || state.filters.pageId) {
+      if (state.filters.projectName) url.searchParams.set('project', state.filters.projectName);
+      else url.searchParams.delete('project');
+      if (state.filters.pageId) url.searchParams.set('page_id', state.filters.pageId);
+      else url.searchParams.delete('page_id');
+    } else {
+      url.searchParams.delete('project');
+      url.searchParams.delete('page_id');
+    }
+    if (url.search === prevSearch) return;
+    if (pushHistory) {
+      window.history.pushState({ projectName: state.filters.projectName, pageId: state.filters.pageId }, '', url);
+    } else {
+      window.history.replaceState({ projectName: state.filters.projectName, pageId: state.filters.pageId }, '', url);
+    }
+  } catch {
+    // 沙盒環境略過 history 更新
+  }
+}
+
+function bindProjectLinks(container) {
+  container.querySelectorAll('[data-open-project-name]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      openProjectAds(el.dataset.openProjectName || '', el.dataset.openProjectPage || '', true);
+    });
+  });
+}
+
+function renderVideoFallback(container, { posterUrl = '', metaUrl = '', altText = '影片預覽圖', isModal = false, adId = '' }) {
+  container.innerHTML = '';
+  if (!isModal) container.classList.add('is-fallback');
+
+  const safeMetaUrl = metaUrl || 'https://www.facebook.com/ads/library/';
+
+  if (posterUrl) {
+    const img = document.createElement('img');
+    if (!isModal) img.className = 'ad-media-img';
+    img.src = posterUrl;
+    img.alt = altText;
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    if (!isModal && adId) {
+      img.addEventListener('click', () => openAdModal(adId));
+    }
+    img.addEventListener(
+      'error',
+      () => {
+        const placeholder = document.createElement('div');
+        placeholder.className = isModal ? 'modal-media-empty' : 'video-poster-fallback';
+        placeholder.textContent = '影片預覽圖暫無法載入';
+        img.replaceWith(placeholder);
+      },
+      { once: true }
+    );
+    container.appendChild(img);
+  } else {
+    const placeholder = document.createElement('div');
+    placeholder.className = isModal ? 'modal-media-empty' : 'video-poster-fallback';
+    placeholder.textContent = '此影片暫無預覽圖片';
+    container.appendChild(placeholder);
+  }
+
+  const note = document.createElement('div');
+  note.className = 'media-video-note';
+  note.innerHTML = `此影片原檔僅存本機，<a href="${escapeHtml(
+    safeMetaUrl
+  )}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">前往 Meta 廣告檔案庫觀看 ↗</a>`;
+  container.appendChild(note);
+}
+
+function openProjectAds(projectName, pageId = '', pushHistory = true) {
+  closeAdModal();
+  state.filters = {
+    search: '',
+    district: '',
+    platform: '',
+    appeal: '',
+    sort: 'newest',
+    projectName: projectName || '',
+    pageId: pageId ? String(pageId) : '',
+  };
+  syncFilterInputs();
+  syncUrlWithProjectFilter(pushHistory);
+  switchView('library');
+}
+
 // ==================== 篩選與統計工具 ====================
 
 function getFilteredAds() {
-  const { search, district, platform, appeal, sort } = state.filters;
+  const { search, district, platform, appeal, sort, projectName, pageId } = state.filters;
   const q = search.trim().toLowerCase();
 
   const filtered = state.ads.filter((ad) => {
+    if (projectName || pageId) {
+      if (!matchesProjectFilter(ad, projectName, pageId)) return false;
+    }
     if (district && ad.district !== district) return false;
     if (platform && !(ad.platforms || []).includes(platform)) return false;
     if (appeal) {
@@ -89,6 +258,7 @@ function getFilteredAds() {
     if (q) {
       const haystack = [
         ad.project_name,
+        ad.page_name,
         ad.developer,
         ad.district,
         ad.zone,
@@ -276,12 +446,21 @@ function renderEvergreenTop5() {
   const container = document.getElementById('top-evergreen-list');
 
   container.innerHTML = top5
-    .map(
-      (ad) => `
+    .map((ad) => {
+      const linkParams = getProjectLinkParams(ad);
+      const projectHref = buildProjectHref(linkParams.name, linkParams.pageId);
+      const projectCount = getProjectAdCountByParams(linkParams.name, linkParams.pageId);
+      return `
       <div class="evergreen-item" data-open-ad="${escapeHtml(ad.ad_id)}">
         <div class="evergreen-main">
           <div class="evergreen-title">
-            <span>${escapeHtml(ad.project_name)}</span>
+            <a
+              class="project-link"
+              href="${escapeHtml(projectHref)}"
+              data-open-project-name="${escapeHtml(linkParams.name)}"
+              data-open-project-page="${escapeHtml(linkParams.pageId)}"
+              title="查看「${escapeHtml(linkParams.name)}」全部 ${projectCount} 則廣告"
+            >${escapeHtml(linkParams.name)}</a>
             <span class="appeal-pill primary">${escapeHtml(ad.primary_appeal)}</span>
           </div>
           <div class="evergreen-sub">${escapeHtml(ad.district)}・${escapeHtml(ad.zone)}｜${escapeHtml(
@@ -290,10 +469,11 @@ function renderEvergreenTop5() {
         </div>
         <span class="days-badge ${ad.days_active >= 30 ? 'hot' : ''}">投放 ${ad.days_active} 天</span>
       </div>
-    `
-    )
+    `;
+    })
     .join('');
 
+  bindProjectLinks(container);
   container.querySelectorAll('[data-open-ad]').forEach((el) => {
     el.addEventListener('click', () => openAdModal(el.dataset.openAd));
   });
@@ -315,18 +495,37 @@ function createAdCardHtml(ad) {
   const copyText = (ad.ad_copy || '').trim();
   const isLongCopy = copyText.length > 110 || copyText.split('\n').length > 4;
 
+  const projectLink = getProjectLinkParams(ad);
+  const projectHref = buildProjectHref(projectLink.name, projectLink.pageId);
+  const projectCount = getProjectAdCountByParams(projectLink.name, projectLink.pageId);
+
+  // 若為同時投遞多建案的建商粉專，頂部粉專名連到整個粉專，案名連到該單一建案；一般單案粉專兩者一致
+  const authorTargetName = projectLink.isMultiProjectPage ? displayName : projectLink.name;
+  const authorTargetPageId = projectLink.isMultiProjectPage ? projectLink.rawPageId : projectLink.pageId;
+  const authorHref = buildProjectHref(authorTargetName, authorTargetPageId);
+  const authorCount = projectLink.isMultiProjectPage
+    ? getProjectAdCountByParams(authorTargetName, authorTargetPageId)
+    : projectCount;
+
   // 完整不裁切的圖片或影片區塊（影片改為輕量點擊載入，避免 iPhone 同時建立上百個影片解碼器卡頓）
   let mediaHtml = '';
   if (ad.video_url) {
     const posterContent = ad.image_url
       ? `<img class="ad-media-img" src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(
           displayName
-        )} 影片預覽圖" loading="lazy" decoding="async" />`
-      : `<div class="video-poster-fallback">短影音廣告素材</div>`;
+        )} 影片預覽圖" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-open-ad="${escapeHtml(
+          ad.ad_id
+        )}" />`
+      : `<div class="video-poster-fallback" data-open-ad="${escapeHtml(ad.ad_id)}">短影音廣告素材</div>`;
     mediaHtml = `
-      <div class="ad-media-wrap ad-media-video-wrap" data-video-src="${escapeHtml(ad.video_url)}" data-video-poster="${escapeHtml(
-      ad.image_url || ''
-    )}">
+      <div
+        class="ad-media-wrap ad-media-video-wrap"
+        data-ad-id="${escapeHtml(ad.ad_id)}"
+        data-video-src="${escapeHtml(ad.video_url)}"
+        data-video-poster="${escapeHtml(ad.image_url || '')}"
+        data-ad-library-url="${escapeHtml(ad.ad_library_url || '')}"
+        data-ad-alt="${escapeHtml(displayName)} 影片預覽圖"
+      >
         ${posterContent}
         <button type="button" class="video-play-overlay" data-play-video aria-label="播放影片">▶ 播放影片</button>
       </div>
@@ -336,19 +535,19 @@ function createAdCardHtml(ad) {
       <div class="ad-media-wrap">
         <img class="ad-media-img" src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(
       displayName
-    )} 廣告原圖" loading="lazy" decoding="async" data-open-ad="${escapeHtml(ad.ad_id)}" />
+    )} 廣告原圖" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-open-ad="${escapeHtml(ad.ad_id)}" />
       </div>
     `;
   } else {
     mediaHtml = `
       <div class="ad-media-wrap ad-media-placeholder" data-open-ad="${escapeHtml(ad.ad_id)}" style="cursor:pointer;">
-        <div class="banner-project">${escapeHtml(ad.project_name)}</div>
+        <div class="banner-project">${escapeHtml(projectLink.name)}</div>
         <div class="banner-price">${escapeHtml(ad.price_highlight || '未公開價格')}</div>
       </div>
     `;
   }
 
-  const ctaTitle = ad.link_title || ad.project_name;
+  const ctaTitle = ad.link_title || projectLink.name;
   const ctaDesc =
     ad.link_description ||
     [ad.price_highlight !== '未公開價格' ? ad.price_highlight : '', ad.room_types !== '未標示' ? ad.room_types : '']
@@ -363,8 +562,26 @@ function createAdCardHtml(ad) {
         <div class="ad-post-author">
           <div class="ad-avatar" aria-hidden="true">${escapeHtml(avatarChar)}</div>
           <div class="ad-author-info">
-            <div class="ad-author-name">${escapeHtml(displayName)}</div>
+            <div class="ad-author-name-row">
+              <a
+                class="ad-author-name project-link"
+                href="${escapeHtml(authorHref)}"
+                data-open-project-name="${escapeHtml(authorTargetName)}"
+                data-open-project-page="${escapeHtml(authorTargetPageId)}"
+                title="查看「${escapeHtml(authorTargetName)}」全部 ${authorCount} 則廣告"
+              >${escapeHtml(displayName)}</a>
+              ${authorCount > 1 ? `<span class="project-count-chip">${authorCount}則</span>` : ''}
+            </div>
             <div class="ad-author-meta">
+              ${
+                projectLink.isMultiProjectPage && projectLink.name !== displayName
+                  ? `<a class="project-link" href="${escapeHtml(projectHref)}" data-open-project-name="${escapeHtml(
+                      projectLink.name
+                    )}" data-open-project-page="" title="查看「${escapeHtml(
+                      projectLink.name
+                    )}」全部 ${projectCount} 則廣告">案名：${escapeHtml(projectLink.name)}</a><span>·</span>`
+                  : ''
+              }
               <span>贊助</span>
               <span>·</span>
               <span>${escapeHtml(ad.district)}${ad.zone && ad.zone !== '一般市區' ? `・${escapeHtml(ad.zone)}` : ''}</span>
@@ -420,7 +637,15 @@ function createAdCardHtml(ad) {
       <div class="ad-cta-bar">
         <div class="ad-cta-info">
           <div class="ad-cta-kicker">${escapeHtml(ad.cta_type || '廣告導流')}</div>
-          <div class="ad-cta-title">${escapeHtml(ctaTitle)}</div>
+          <div class="ad-cta-title">
+            <a
+              class="project-link"
+              href="${escapeHtml(projectHref)}"
+              data-open-project-name="${escapeHtml(projectLink.name)}"
+              data-open-project-page="${escapeHtml(projectLink.pageId)}"
+              title="查看「${escapeHtml(projectLink.name)}」全部 ${projectCount} 則廣告"
+            >${escapeHtml(ctaTitle)}</a>
+          </div>
           ${ctaDesc ? `<div class="ad-cta-desc">${escapeHtml(ctaDesc)}</div>` : ''}
         </div>
         <span class="ad-cta-pill">${escapeHtml(ctaBtnText)}</span>
@@ -445,6 +670,7 @@ function createAdCardHtml(ad) {
 }
 
 function bindCardEvents(container) {
+  bindProjectLinks(container);
   container.querySelectorAll('[data-open-ad]').forEach((el) => {
     el.addEventListener('click', () => openAdModal(el.dataset.openAd));
   });
@@ -469,7 +695,10 @@ function bindCardEvents(container) {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const src = wrap.dataset.videoSrc;
-      const poster = wrap.dataset.videoPoster;
+      const poster = wrap.dataset.videoPoster || '';
+      const metaUrl = wrap.dataset.adLibraryUrl || '';
+      const altText = wrap.dataset.adAlt || '影片預覽圖';
+      const adId = wrap.dataset.adId || '';
       if (!src) return;
 
       // 暫停頁面上其他正在播放的影片，節省手機記憶體
@@ -487,6 +716,13 @@ function bindCardEvents(container) {
       video.setAttribute('webkit-playsinline', '');
       video.setAttribute('referrerpolicy', 'no-referrer');
       if (poster) video.poster = poster;
+      video.addEventListener(
+        'error',
+        () => {
+          renderVideoFallback(wrap, { posterUrl: poster, metaUrl, altText, isModal: false, adId });
+        },
+        { once: true }
+      );
       video.src = src;
 
       wrap.innerHTML = '';
@@ -556,14 +792,28 @@ function syncFilterInputs() {
   });
 
   const hasActiveFilter = Boolean(
-    state.filters.search || state.filters.district || state.filters.platform || state.filters.appeal
+    state.filters.search ||
+      state.filters.district ||
+      state.filters.platform ||
+      state.filters.appeal ||
+      state.filters.projectName ||
+      state.filters.pageId
   );
   document.getElementById('btn-reset-filters').classList.toggle('hidden', !hasActiveFilter);
 }
 
-function resetFilters(shouldRender = true) {
-  state.filters = { search: '', district: '', platform: '', appeal: '', sort: 'newest' };
+function resetFilters(shouldRender = true, pushHistory = false) {
+  state.filters = {
+    search: '',
+    district: '',
+    platform: '',
+    appeal: '',
+    sort: 'newest',
+    projectName: '',
+    pageId: '',
+  };
   syncFilterInputs();
+  syncUrlWithProjectFilter(pushHistory);
   if (shouldRender) renderLibrary();
 }
 
@@ -606,11 +856,50 @@ function renderLibrary() {
   const grid = document.getElementById('ad-card-grid');
   const empty = document.getElementById('library-empty-state');
   const loadWrap = document.getElementById('library-load-more-wrap');
+  const banner = document.getElementById('project-filter-banner');
 
   state.libraryList = list;
   state.libraryRenderedCount = 0;
 
-  document.getElementById('library-result-summary').textContent = `共符合 ${list.length} 則台中建案付費廣告（總庫 ${state.ads.length} 則）`;
+  const isProjectMode = Boolean(state.filters.projectName || state.filters.pageId);
+  if (banner) {
+    if (isProjectMode) {
+      const totalForProject = getProjectAdCountByParams(state.filters.projectName, state.filters.pageId);
+      const titleText =
+        state.filters.projectName ||
+        list[0]?.page_name ||
+        list[0]?.project_name ||
+        `粉專 #${state.filters.pageId}`;
+      document.getElementById('project-banner-title').textContent = titleText;
+      document.getElementById('project-banner-count').textContent =
+        list.length < totalForProject
+          ? `顯示 ${list.length} / 共 ${totalForProject} 則廣告`
+          : `共 ${list.length} 則廣告`;
+
+      const uniquePageIds = [...new Set(list.map((a) => (a.page_id ? String(a.page_id) : '')).filter(Boolean))];
+      const bannerPageId = state.filters.pageId || (uniquePageIds.length === 1 ? uniquePageIds[0] : '');
+      const metaPageBtn = document.getElementById('btn-project-meta-page');
+      if (metaPageBtn) {
+        if (bannerPageId) {
+          metaPageBtn.href = `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=TW&search_type=page&view_all_page_id=${encodeURIComponent(
+            bannerPageId
+          )}`;
+          metaPageBtn.classList.remove('hidden');
+        } else {
+          metaPageBtn.classList.add('hidden');
+        }
+      }
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+
+  document.getElementById('library-result-summary').textContent = isProjectMode
+    ? `目前檢視「${state.filters.projectName || `粉專 #${state.filters.pageId}`}」：共 ${list.length} 則廣告（總庫 ${
+        state.ads.length
+      } 則）`
+    : `共符合 ${list.length} 則台中建案付費廣告（總庫 ${state.ads.length} 則）`;
 
   grid.innerHTML = '';
   if (list.length === 0) {
@@ -629,12 +918,20 @@ function createProjectCardHtml(p) {
   const maxDays = Math.max(...p.ads.map((a) => a.days_active || 1));
   const allAppeals = [...new Set(p.ads.flatMap((a) => [a.primary_appeal, ...(a.secondary_appeals || [])]))];
   const platforms = [...new Set(p.ads.flatMap((a) => a.platforms || []))];
+  const projectHref = buildProjectHref(p.project_name, p.page_id);
 
   return `
     <article class="project-card">
       <div class="project-card-head">
         <div>
-          <h3>${escapeHtml(p.project_name)}</h3>
+          <h3>
+            <a
+              class="project-link"
+              href="${escapeHtml(projectHref)}"
+              data-open-project-name="${escapeHtml(p.project_name)}"
+              data-open-project-page="${escapeHtml(p.page_id)}"
+            >${escapeHtml(p.project_name)}</a>
+          </h3>
           <div class="project-card-meta">${escapeHtml(p.developer)}｜${escapeHtml(p.district)}・${escapeHtml(
     p.zone
   )}</div>
@@ -657,9 +954,14 @@ function createProjectCardHtml(p) {
       </div>
 
       <div style="margin-top:auto; padding-top:6px;">
-        <button type="button" class="btn-secondary" data-filter-project="${escapeHtml(p.project_name)}">
+        <a
+          class="btn-secondary"
+          href="${escapeHtml(projectHref)}"
+          data-open-project-name="${escapeHtml(p.project_name)}"
+          data-open-project-page="${escapeHtml(p.page_id)}"
+        >
           檢視此建案所有廣告 →
-        </button>
+        </a>
       </div>
     </article>
   `;
@@ -682,14 +984,7 @@ function appendMoreProjectCards() {
   const fragment = document.createDocumentFragment();
   while (temp.firstElementChild) {
     const card = temp.firstElementChild;
-    card.querySelectorAll('[data-filter-project]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        resetFilters(false);
-        state.filters.search = btn.dataset.filterProject;
-        syncFilterInputs();
-        switchView('library');
-      });
-    });
+    bindProjectLinks(card);
     fragment.appendChild(card);
   }
   grid.appendChild(fragment);
@@ -708,16 +1003,21 @@ function appendMoreProjectCards() {
 function renderProjects() {
   const grouped = new Map();
   for (const ad of state.ads) {
-    if (!grouped.has(ad.project_name)) {
-      grouped.set(ad.project_name, {
-        project_name: ad.project_name,
+    const linkParams = getProjectLinkParams(ad);
+    const key = linkParams.pageId ? `pid:${linkParams.pageId}` : `name:${linkParams.name.trim().toLowerCase()}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        project_name: linkParams.name,
+        page_id: linkParams.pageId,
         developer: ad.developer,
         district: ad.district,
         zone: ad.zone,
         ads: [],
       });
     }
-    grouped.get(ad.project_name).ads.push(ad);
+    const entry = grouped.get(key);
+    if (!entry.page_id && linkParams.pageId) entry.page_id = linkParams.pageId;
+    entry.ads.push(ad);
   }
 
   state.projectsList = [...grouped.values()].sort((a, b) => b.ads.length - a.ads.length);
@@ -769,21 +1069,111 @@ function openAdModal(adId) {
   if (!ad) return;
   state.currentModalAdId = adId;
 
-  document.getElementById('modal-location').textContent = `${ad.district}・${ad.zone}｜${ad.developer}`;
-  document.getElementById('modal-title').textContent = ad.page_name || ad.project_name;
+  // 暫停背景卡片中正在播放的影片，避免聲音重疊
+  document.querySelectorAll('video').forEach((v) => {
+    try {
+      v.pause();
+    } catch {}
+  });
+
+  const projectLink = getProjectLinkParams(ad);
+  const projectHref = buildProjectHref(projectLink.name, projectLink.pageId);
+  const projectCount = getProjectAdCountByParams(projectLink.name, projectLink.pageId);
+  const displayName = ad.page_name || ad.project_name || '未知建案';
+  const modalHeadingName = projectLink.isMultiProjectPage ? projectLink.name : displayName;
+  const metaUrl = ad.ad_library_url || 'https://www.facebook.com/ads/library/';
+
+  const pageSuffix =
+    projectLink.isMultiProjectPage && ad.page_name && ad.page_name !== projectLink.name
+      ? `（粉專：${ad.page_name}）`
+      : '';
+  document.getElementById('modal-location').textContent = `${ad.district}・${ad.zone}｜${ad.developer}${pageSuffix}`;
+
+  const modalProjectLink = document.getElementById('modal-project-link');
+  if (modalProjectLink) {
+    modalProjectLink.textContent = modalHeadingName;
+    modalProjectLink.href = projectHref;
+    modalProjectLink.title = `查看「${projectLink.name}」全部 ${projectCount} 則廣告`;
+    modalProjectLink.onclick = (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      openProjectAds(projectLink.name, projectLink.pageId, true);
+    };
+  } else {
+    document.getElementById('modal-title').textContent = modalHeadingName;
+  }
+
+  const allProjectBtn = document.getElementById('modal-all-project-ads-btn');
+  if (allProjectBtn) {
+    allProjectBtn.textContent = `查看「${projectLink.name}」全部 ${projectCount} 則廣告 →`;
+    allProjectBtn.href = projectHref;
+    allProjectBtn.onclick = (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      openProjectAds(projectLink.name, projectLink.pageId, true);
+    };
+  }
+
+  const mediaHeading = document.getElementById('modal-media-heading');
+  if (mediaHeading) {
+    mediaHeading.textContent = `廣告素材（${ad.creative_type || (ad.video_url ? '影片' : '圖片')}）`;
+  }
+
+  const rawImgLink = document.getElementById('modal-raw-image-link');
+  if (rawImgLink) {
+    if (ad.image_url) {
+      rawImgLink.href = ad.image_url;
+      rawImgLink.classList.remove('hidden');
+    } else {
+      rawImgLink.href = '#';
+      rawImgLink.classList.add('hidden');
+    }
+  }
 
   const mediaBox = document.getElementById('modal-media-container');
+  mediaBox.innerHTML = '';
+  mediaBox.classList.remove('hidden');
+
   if (ad.video_url) {
-    mediaBox.innerHTML = `<video controls playsinline preload="metadata" ${
-      ad.image_url ? `poster="${escapeHtml(ad.image_url)}"` : ''
-    }><source src="${escapeHtml(ad.video_url)}" type="video/mp4" /></video>`;
-    mediaBox.classList.remove('hidden');
+    const video = document.createElement('video');
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.setAttribute('referrerpolicy', 'no-referrer');
+    if (ad.image_url) video.poster = ad.image_url;
+    video.addEventListener(
+      'error',
+      () => {
+        renderVideoFallback(mediaBox, {
+          posterUrl: ad.image_url || '',
+          metaUrl,
+          altText: `${projectLink.name} 完整廣告預覽圖`,
+          isModal: true,
+        });
+      },
+      { once: true }
+    );
+    video.src = ad.video_url;
+    mediaBox.appendChild(video);
   } else if (ad.image_url) {
-    mediaBox.innerHTML = `<img src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(ad.project_name)} 完整廣告圖片" />`;
-    mediaBox.classList.remove('hidden');
+    const img = document.createElement('img');
+    img.src = ad.image_url;
+    img.alt = `${projectLink.name} 完整廣告圖片`;
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    img.addEventListener(
+      'error',
+      () => {
+        mediaBox.innerHTML =
+          '<div class="modal-media-empty">圖片素材暫無法載入，請點擊下方「前往 Meta 廣告檔案庫 ↗」檢視原素材。</div>';
+      },
+      { once: true }
+    );
+    mediaBox.appendChild(img);
   } else {
-    mediaBox.innerHTML = '';
-    mediaBox.classList.add('hidden');
+    mediaBox.innerHTML =
+      '<div class="modal-media-empty">此廣告暫無本機圖片素材，請點擊下方「前往 Meta 廣告檔案庫 ↗」檢視原素材。</div>';
   }
 
   document.getElementById('modal-specs').innerHTML = `
@@ -811,14 +1201,23 @@ function openAdModal(adId) {
   document.getElementById('modal-bookmark-btn').textContent = state.bookmarks.has(adId)
     ? '★ 已收藏（點擊移除）'
     : '☆ 加入收藏';
-  document.getElementById('modal-meta-link').href = ad.ad_library_url || 'https://www.facebook.com/ads/library/';
+  document.getElementById('modal-meta-link').href = metaUrl;
 
   document.getElementById('ad-modal').classList.remove('hidden');
+  const modalBody = document.querySelector('#ad-modal .modal-body');
+  if (modalBody) modalBody.scrollTop = 0;
 }
 
 function closeAdModal() {
   const mediaBox = document.getElementById('modal-media-container');
-  if (mediaBox) mediaBox.innerHTML = '';
+  if (mediaBox) {
+    mediaBox.querySelectorAll('video').forEach((v) => {
+      try {
+        v.pause();
+      } catch {}
+    });
+    mediaBox.innerHTML = '';
+  }
   document.getElementById('ad-modal').classList.add('hidden');
   state.currentModalAdId = null;
 }
@@ -996,9 +1395,36 @@ function bindGlobalEvents() {
     if (projSentinel) autoLoadObserver.observe(projSentinel);
   }
 
-  document.getElementById('btn-reset-filters').addEventListener('click', () => resetFilters(true));
-  document.getElementById('btn-empty-reset').addEventListener('click', () => resetFilters(true));
+  const clearWithHistory = () => resetFilters(true, Boolean(state.filters.projectName || state.filters.pageId));
+  document.getElementById('btn-reset-filters').addEventListener('click', clearWithHistory);
+  document.getElementById('btn-empty-reset').addEventListener('click', clearWithHistory);
+  document.getElementById('btn-clear-project-filter')?.addEventListener('click', clearWithHistory);
+  document.getElementById('btn-copy-project-url')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-copy-project-url');
+    const url = buildProjectUrl(state.filters.projectName, state.filters.pageId);
+    try {
+      await navigator.clipboard.writeText(url);
+      btn.textContent = '✓ 已複製建案連結';
+    } catch {
+      window.prompt('請手動複製下方建案專屬廣告牆連結：', url);
+      btn.textContent = '已顯示連結';
+    }
+    setTimeout(() => {
+      btn.textContent = '複製建案連結';
+    }, 2000);
+  });
   document.getElementById('btn-go-library').addEventListener('click', () => switchView('library'));
+
+  window.addEventListener('popstate', () => {
+    const params = new URLSearchParams(window.location.search);
+    const project = (params.get('project') || '').trim();
+    const pageId = (params.get('page_id') || '').trim();
+    if (project || pageId) {
+      openProjectAds(project, pageId, false);
+    } else if (state.filters.projectName || state.filters.pageId) {
+      resetFilters(state.activeView === 'library', false);
+    }
+  });
 
   // 彈窗控制
   document.getElementById('btn-close-modal').addEventListener('click', closeAdModal);
@@ -1075,6 +1501,7 @@ async function init() {
     const db = await fetchAdsData();
     state.meta = db.meta || {};
     state.ads = Array.isArray(db.ads) ? db.ads : [];
+    rebuildProjectIndex();
 
     if (state.meta.is_sample_data) {
       document.getElementById('sample-banner').classList.remove('hidden');
@@ -1083,6 +1510,13 @@ async function init() {
     updateNavCounts();
     populateFilterOptions();
     renderOverview();
+
+    const params = new URLSearchParams(window.location.search);
+    const initialProject = (params.get('project') || '').trim();
+    const initialPageId = (params.get('page_id') || '').trim();
+    if (initialProject || initialPageId) {
+      openProjectAds(initialProject, initialPageId, false);
+    }
   } catch (err) {
     console.error(err);
     document.getElementById('kpi-strip').innerHTML = `<div class="panel">資料載入失敗：${escapeHtml(

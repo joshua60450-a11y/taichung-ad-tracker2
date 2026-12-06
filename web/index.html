@@ -193,6 +193,20 @@
         </div>
       </div>
 
+      <!-- 指定建案專屬檢視橫幅 -->
+      <div id="project-filter-banner" class="project-banner hidden" role="region" aria-label="目前檢視的建案">
+        <div class="project-banner-info">
+          <span class="project-banner-kicker">建案專屬廣告牆</span>
+          <strong id="project-banner-title">建案名稱</strong>
+          <span id="project-banner-count" class="project-banner-count">0 則廣告</span>
+        </div>
+        <div class="project-banner-actions">
+          <button type="button" class="btn-secondary" id="btn-copy-project-url">複製建案連結</button>
+          <a id="btn-project-meta-page" href="#" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn-secondary hidden">Meta 粉專全廣告 ↗</a>
+          <button type="button" class="btn-primary" id="btn-clear-project-filter">✕ 返回全部建案</button>
+        </div>
+      </div>
+
       <!-- 廣告卡片牆 -->
       <div id="ad-card-grid" class="ad-grid"></div>
       <div id="library-load-more-wrap" class="load-more-wrap hidden">
@@ -245,15 +259,27 @@
   <div id="ad-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-dialog">
       <div class="modal-header">
-        <div>
+        <div class="modal-header-main">
           <div class="modal-meta-top" id="modal-location"></div>
-          <h3 id="modal-title">建案名稱</h3>
+          <h3 id="modal-title">
+            <a href="#" id="modal-project-link" class="modal-title-link">建案名稱</a>
+          </h3>
+          <div class="modal-project-bar">
+            <a href="#" id="modal-all-project-ads-btn" class="project-count-link">查看該建案所有廣告 →</a>
+          </div>
         </div>
         <button type="button" class="modal-close" id="btn-close-modal" aria-label="關閉視窗">✕</button>
       </div>
 
       <div class="modal-body">
-        <div id="modal-media-container" class="modal-media hidden"></div>
+        <div class="modal-block" id="modal-media-block">
+          <div class="modal-block-head">
+            <h4 id="modal-media-heading">廣告素材</h4>
+            <a id="modal-raw-image-link" href="#" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn-text hidden">開新分頁看原圖 ↗</a>
+          </div>
+          <div id="modal-media-container" class="modal-media"></div>
+        </div>
+
         <div class="modal-specs-grid" id="modal-specs"></div>
 
         <div class="modal-block">

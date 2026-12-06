@@ -804,6 +804,8 @@ body {
 }
 
 .ad-author-name {
+  display: block;
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 700;
   color: var(--ink-primary);
@@ -966,6 +968,21 @@ body {
   position: relative;
 }
 
+.ad-media-video-wrap.is-fallback {
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.ad-media-video-wrap.is-fallback .ad-media-img,
+.ad-media-video-wrap.is-fallback .video-poster-fallback {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ad-media-video-wrap.is-fallback .media-video-note {
+  flex-shrink: 0;
+}
+
 .video-play-overlay {
   position: absolute;
   left: 50%;
@@ -1113,20 +1130,190 @@ body {
   margin-left: 4px;
 }
 
+/* 可點擊的建案名稱連結 */
+.project-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.project-link:hover {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.project-count-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  padding: 1px 6px;
+  border-radius: 99px;
+  margin-left: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ad-author-name-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.project-banner {
+  background: var(--accent-primary-soft);
+  border: 1px solid #e7c2b2;
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.project-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.project-banner-kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--accent-primary);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.project-banner-info strong {
+  font-size: 16px;
+  color: var(--ink-primary);
+}
+
+.project-banner-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.project-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 彈窗素材區塊（加上 flex-shrink: 0 徹底防止 flexbox 壓扁圖片！） */
+.modal-header-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.modal-title-link {
+  color: var(--ink-primary);
+  text-decoration: none;
+  transition: color 0.14s ease;
+}
+
+.modal-title-link:hover {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.modal-project-bar {
+  margin-top: 4px;
+}
+
+.project-count-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.project-count-link:hover {
+  text-decoration: underline;
+}
+
+.modal-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.modal-block-head h4 {
+  margin: 0;
+}
+
 .modal-media {
+  flex-shrink: 0;
+  width: 100%;
   background: #f0efe9;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 
-.modal-media img,
+.modal-media img {
+  width: 100%;
+  height: auto;
+  max-height: 560px;
+  object-fit: contain;
+  display: block;
+}
+
 .modal-media video {
   width: 100%;
   height: auto;
-  max-height: 540px;
-  object-fit: contain;
+  max-height: 520px;
+  background: #141412;
   display: block;
+}
+
+.modal-media-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.media-video-note {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #5c5950;
+  background: #f3f2ed;
+  border-top: 1px solid var(--border-subtle);
+  text-align: center;
+}
+
+.media-video-note a {
+  color: var(--accent-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.media-video-note a:hover {
+  text-decoration: underline;
 }
 
 /* ==================== Projects Grid ==================== */
@@ -1205,7 +1392,7 @@ body {
 
 .modal-dialog {
   width: 100%;
-  max-width: 660px;
+  max-width: 760px;
   max-height: 90vh;
   background: var(--bg-surface);
   border-radius: var(--radius-lg);
@@ -1260,6 +1447,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
 }
 
 .modal-specs-grid,
@@ -1679,6 +1870,21 @@ textarea#modal-note-input:focus {
 
   .modal-footer-right .btn-primary {
     flex: 1;
+  }
+
+  .project-banner {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .project-banner-actions {
+    width: 100%;
+  }
+
+  .project-banner-actions > * {
+    flex: 1 1 auto;
+    font-size: 12.5px;
+    padding: 7px 10px;
   }
 }
 
