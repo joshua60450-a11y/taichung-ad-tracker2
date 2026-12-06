@@ -13,6 +13,7 @@ const state = {
   appealChartMode: 'all', // 'all' | 'primary'
   filters: {
     search: '',
+    status: '',
     district: '',
     platform: '',
     appeal: '',
@@ -227,6 +228,7 @@ function openProjectAds(projectName, pageId = '', pushHistory = true) {
   closeAdModal();
   state.filters = {
     search: '',
+    status: '',
     district: '',
     platform: '',
     appeal: '',
@@ -242,13 +244,15 @@ function openProjectAds(projectName, pageId = '', pushHistory = true) {
 // ==================== 篩選與統計工具 ====================
 
 function getFilteredAds() {
-  const { search, district, platform, appeal, sort, projectName, pageId } = state.filters;
+  const { search, status, district, platform, appeal, sort, projectName, pageId } = state.filters;
   const q = search.trim().toLowerCase();
 
   const filtered = state.ads.filter((ad) => {
     if (projectName || pageId) {
       if (!matchesProjectFilter(ad, projectName, pageId)) return false;
     }
+    if (status === 'active' && ad.status === 'ended') return false;
+    if (status === 'ended' && ad.status !== 'ended') return false;
     if (district && ad.district !== district) return false;
     if (platform && !(ad.platforms || []).includes(platform)) return false;
     if (appeal) {
@@ -1356,6 +1360,11 @@ function bindGlobalEvents() {
     syncFilterInputs();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => renderLibrary(), 160);
+  });
+  document.getElementById('filter-status')?.addEventListener('change', (e) => {
+    state.filters.status = e.target.value;
+    syncFilterInputs();
+    renderLibrary();
   });
   document.getElementById('filter-district').addEventListener('change', (e) => {
     state.filters.district = e.target.value;
