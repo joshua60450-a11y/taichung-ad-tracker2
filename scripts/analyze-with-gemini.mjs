@@ -8,7 +8,15 @@
  * 4. 嚴格移除撞名詞：不再用裸字「興大」(會撞復興大道)、「七期/八期」(會撞外縣市第七期)、「機捷特區」(會撞桃園A7/A20)、「清水/太平/大雅」(會撞外縣市路名)
  */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { APPEAL_CATEGORIES, APPEAL_LABELS, TAICHUNG_DISTRICTS, TAICHUNG_ZONES } from './config.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(__dirname, '../web');
+let cachedAiClient = null;
+let cachedAiKey = '';
 
 // 嚴格的「台中市市話」格式（必須有 04 後接空格/括號/橫線，加上 2 或 3 開頭的 7~8 碼，絕不誤判日期或數字）
 const TAICHUNG_PHONE_RE = /(?:^|[^\d])(?:\(04\)|04[\s\-－]+)[23]\d{2,3}[\s\-－]?\d{4}(?!\d)/;
@@ -17,9 +25,9 @@ const TAICHUNG_PHONE_RE = /(?:^|[^\d])(?:\(04\)|04[\s\-－]+)[23]\d{2,3}[\s\-－
 const OTHER_PHONE_RE =
   /(?:^|[^\d])(?:(?:\((?:02|03|037|049|05|06|07|08|089)\)|(?:02|03|037|049|05|06|07|08|089)[\s\-－]+)\d{3,4}[\s\-－]?\d{3,4}|(?:\(04\)|04[\s\-－]+)[78]\d{2,3}[\s\-－]?\d{3,4})(?!\d)/;
 
-// 明確屬於「台中市獨有」的行政區、地標與重劃區（全部剔除易與外縣市撞名的裸字）
+// 明確屬於「台中市獨有」的行政區、地標、重劃區（全部剔除易與外縣市撞名的裸字）
 const TAICHUNG_EXCLUSIVE_RE =
-  /(台中市|臺中市|台中|臺中|北屯|西屯|南屯|烏日|大里|潭子|沙鹿|梧棲|豐原|龍井|霧峰|神岡|后里|大甲|外埔|石岡|東勢|新社|大肚|太平區|台中太平|太平新光|清水區|台中清水|大雅區|台中大雅|水湳|單元十二|單元二|單元三|單元八|單元五|漢神洲際|洲際棒球場|台中港|北屯總站|中友百貨|中友旁|一中商圈|逢甲|草悟道|勤美|科博館|國圖館|國資圖|中興大學|興大康橋|興大生活圈|興大附中|興大特區|大慶站|豐樂公園|松竹站|舊社站|秋紅谷|台中國家歌劇院|台灣大道|臺灣大道|文心路|崇德路|公益路|中國醫|台74|74快速|74號道|中科特區|廓子|新光重劃|市醫特區|康橋水岸|(?:七期|八期|十二期|十三期|十四期)(?:重劃|市政|核心|特區|新案|生活圈|公園|門牌))/i;
+  /(台中市|臺中市|台中|臺中|北屯|西屯|南屯|烏日|大里|潭子|沙鹿|梧棲|豐原|葫蘆墩|龍井|霧峰|神岡|后里|大甲|外埔|石岡|東勢|新社|大肚|太平區|台中太平|太平新光|清水區|台中清水|大雅區|台中大雅|水湳|單元十二|單元二|單元三|單元八|單元五|漢神洲際|洲際棒球場|台中港|北屯總站|中友百貨|中友旁|一中商圈|逢甲|草悟道|勤美|科博館|國圖館|國資圖|中興大學|興大康橋|興大生活圈|興大附中|興大特區|大慶站|豐樂公園|松竹站|舊社站|南興公園|台中中央公園|秋紅谷|台中國家歌劇院|台灣大道|臺灣大道|文心路|崇德路|公益路|市政路|五權西路|向上路|太原路|旱溪|大坑|嶺東|東海商圈|中國醫|台74|74快速|74號道|中科特區|廓子|新光重劃|市醫特區|康橋水岸|(?:七期|八期|十二期|十三期|十四期)(?:重劃|市政|核心|特區|新案|生活圈|公園|門牌))/i;
 
 // 明確屬於「外縣市」的縣市、行政區與熱門重劃區（涵蓋全台灣非台中推案熱區）
 const OTHER_CITY_RE =
@@ -33,9 +41,9 @@ const OTHER_CITY_FORMAL_RE =
 const NON_PROJECT_RE =
   /(中古屋|二手屋|房仲|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|租屋|套房出租|包租代管|窗簾|家具|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢統包|油漆|水電|廚具|衛浴改裝|系統櫃|地板施工|採光罩|鐵皮屋|貸款代辦|二胎|法拍屋)/;
 
-// 建案 / 預售屋 / 新成屋正向特徵
+// 建案 / 預售屋 / 新成屋正向特徵（補齊預約鑑賞、參觀、開箱、住宅等常見文案詞）
 const REAL_ESTATE_PROJECT_RE =
-  /(建案|預售|新成屋|賞屋|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|訂簽|工程零付款|重劃區|建商|建設|完銷|純住宅|坪效|公設|[1-4]房|透天|別墅|成家價|早鳥|公開|開案|潛銷|限量戶|廣告戶)/;
+  /(建案|預售|新成屋|成屋|賞屋|預約鑑賞|預約參觀|搶先預約|立即預約|線上預約|VIP預約|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|訂簽|工程零付款|重劃區|建商|建設|完銷|純住宅|好宅|豪宅|精品宅|坪效|公設|[1-4]房|\d{2}[~～\-－]\d{2}坪|透天|別墅|成家價|早鳥|公開|開案|潛銷|限量戶|廣告戶|交屋)/;
 
 /**
  * 零漏洞嚴格驗證是否為「台中市建案」（可供抓取後與 npm run clean 共用）
@@ -59,12 +67,13 @@ export function isStrictlyTaichungProject(adLike) {
   // 4. 內文出現外縣市正式縣市名且沒有「台中市/臺中市」與台中市話，直接排除
   if (OTHER_CITY_FORMAL_RE.test(fullText) && !/(台中市|臺中市)/.test(fullText) && !hasTaichungPhone) return false;
 
-  // 5. 內文出現任何外縣市地名/重劃區，除非同時有台中市話或明確台中行政區名，一律排除
-  const hasExplicitTaichungDistrict =
-    /(北屯區|西屯區|南屯區|烏日區|太平區|大里區|潭子區|沙鹿區|梧棲區|清水區|豐原區|大雅區|龍井區|霧峰區|神岡區|后里區|大甲區|台中市|臺中市)/.test(
+  // 5. 內文出現外縣市地名/重劃區（例如「員林」「青埔」「竹北」），
+  //    但若是真實台中建案順口提到「高鐵到台北 / 台北設計團隊」，只要同時具備台中市話或明確台中獨有行政區/重劃區，就不誤殺！
+  const hasExplicitTaichungArea =
+    /(北屯|西屯|南屯|烏日|大里|潭子|沙鹿|梧棲|豐原|葫蘆墩|龍井|霧峰|神岡|后里|大甲|大肚|太平區|清水區|大雅區|水湳|十四期|十三期|單元十二|單元二|台中市|臺中市)/.test(
       fullText
     );
-  if (OTHER_CITY_RE.test(fullText) && !hasTaichungPhone && !hasExplicitTaichungDistrict) {
+  if (OTHER_CITY_RE.test(fullText) && !hasTaichungPhone && !hasExplicitTaichungArea) {
     return false;
   }
 
@@ -125,13 +134,15 @@ const SYSTEM_PROMPT = `你是台灣房地產數位行銷分析師，專門分析
    - **嚴格排除**中古屋房仲、租屋、窗簾、家具、室內設計裝潢、貸款等非建案廣告。
 2. primary_appeal：必須從以下清單中選出「最核心的 1 個」主訴求：
 ${APPEAL_CATEGORIES.map((c) => `- ${c.label}（${c.description}）`).join('\n')}
-3. secondary_appeals：從上述清單中選出其他有出現的次訴求（0 到 4 個，不可與 primary_appeal 重複）。
-4. 若廣告圖片中有出現重要數字（如「首付38萬」、「總價1288萬」、「近捷運G0」），請務必納入 price_highlight 與訴求判斷。
+3. secondary_appeals：從上述清單中選出**確實有在文案或圖片中明確主打**的其他次訴求（0 到 3 個，不可與 primary_appeal 重複；沒特別強調的不要硬湊）。
+4. **「品牌建商」嚴格標準**：只有當文案或圖片真的把建商實力、上市櫃背景、豪宅團隊、知名建築大師、國際設計獎、多年深耕口碑或防水／結構保固當作賣點時，才可以標記「品牌建商」。**絕對不要**只因為粉專名稱、公司全名或 hashtag 出現「XX建設」「XX開發」「XX建築」就標記「品牌建商」！
+5. project_name：請優先從文案或圖片抽出「真正的建案案名」（例如「新峻初耘」「遠雄幸福成」），不要只填建商公司全名（例如「新峻建設有限公司」）；真的完全沒有案名時才填粉專名。
+6. 若廣告圖片中有出現重要數字或文字（如「首付38萬」、「總價1288萬」、「近捷運G0」、「2-3房」），請務必納入 price_highlight、room_types 與訴求判斷。
 
 回傳 JSON Schema：
 {
   "is_taichung_project": boolean,
-  "project_name": "建案名稱（若未明寫可推斷或填粉專名）",
+  "project_name": "建案名稱（優先抽真實案名，未明寫才填粉專名）",
   "developer": "建商或代銷名稱（未知則填 '未標示'）",
   "district": "台中行政區（例如 '北屯區'，未知填 '台中市'）",
   "zone": "重劃區或生活圈（例如 '機捷特區'、'十四期重劃區'，未知填 '一般市區'）",
@@ -143,15 +154,43 @@ ${APPEAL_CATEGORIES.map((c) => `- ${c.label}（${c.description}）`).join('\n')}
   "ai_summary": "30字以內的一句話行銷策略點評"
 }`;
 
+function guessImageMime(filePath, buf) {
+  if (buf?.length >= 4) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return 'image/webp';
+    }
+  }
+  const ext = path.extname(filePath || '').toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
 async function fetchImageAsBase64(imageUrl) {
   if (!imageUrl) return null;
   try {
+    // 支援已下載至本機 web/assets/creatives/ 的相對路徑圖片
+    if (!/^https?:\/\//i.test(imageUrl)) {
+      const cleaned = imageUrl.replace(/^\.?\//, '');
+      const localPath = path.isAbsolute(imageUrl) ? imageUrl : path.resolve(WEB_DIR, cleaned);
+      const buf = await fs.readFile(localPath);
+      if (!buf.byteLength || buf.byteLength > 4 * 1024 * 1024) return null;
+      return {
+        mimeType: guessImageMime(localPath, buf),
+        data: buf.toString('base64'),
+      };
+    }
+
     const res = await fetch(imageUrl, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || 'image/jpeg';
     if (!contentType.startsWith('image/')) return null;
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength > 4 * 1024 * 1024) return null;
+    if (!buf.byteLength || buf.byteLength > 4 * 1024 * 1024) return null;
     return {
       mimeType: contentType.split(';')[0],
       data: buf.toString('base64'),
@@ -165,7 +204,8 @@ async function fetchImageAsBase64(imageUrl) {
  * 免費關鍵字規則降級分析器（未設定 GEMINI_API_KEY 時使用）
  */
 function fallbackRuleAnalyze(rawAd) {
-  const text = `${rawAd.page_name || ''} ${rawAd.ad_copy || ''} ${rawAd.link_title || ''} ${rawAd.link_description || ''}`;
+  const copyText = `${rawAd.ad_copy || ''} ${rawAd.link_title || ''} ${rawAd.link_description || ''}`;
+  const text = `${rawAd.page_name || ''} ${copyText}`;
   const isTaichungProject = isStrictlyTaichungProject(rawAd);
 
   const district = inferTaichungDistrict(text);
@@ -179,18 +219,22 @@ function fallbackRuleAnalyze(rawAd) {
     { label: '商圈機能', re: /(商圈|漢神|洲際|Costco|好市多|LaLaport|新光|大遠百|中友|百貨|機能)/i },
     { label: '總價優勢', re: /(總價|成家價|萬起|凹陷區|首購|親民|單價|字頭)/ },
     { label: '低付款', re: /(低首付|首付|訂簽|工程零付款|優付|月付|輕鬆付)/ },
-    { label: '品牌建商', re: /(品牌|豪宅|上市|建設|大師|建築|保固)/ },
+    {
+      label: '品牌建商',
+      re: /(品牌建商|上市建商|上櫃建商|上市櫃|豪宅團隊|豪宅品牌|建築大師|國際大師|防水保固|結構保固|品牌力|深耕台中)/,
+      copyOnly: true,
+    },
     { label: '格局建材', re: /(格局|採光|雙衛|開窗|精裝|耐震|制震|建材|標配|平面車位|全熱交換)/ },
     { label: '早鳥/賞屋優惠', re: /(早鳥|賞屋禮|送家電|送裝潢|優惠|抽獎)/ },
     { label: '限量急迫感', re: /(倒數|最後|即將公開|熱銷|壓軸|限量|成屋)/ },
   ];
 
-  const matched = ruleMap.filter((r) => r.re.test(text)).map((r) => r.label);
+  const matched = ruleMap.filter((r) => r.re.test(r.copyOnly ? copyText : text)).map((r) => r.label);
   const primary = matched[0] || '格局建材';
   const secondary = matched.slice(1, 4);
 
-  const priceMatch = text.match(/(?:總價|成家價|首付|訂簽|月付)[^\n，。！!]{1,14}/);
-  const roomMatch = text.match(/[1-4][~～\-－至][2-4]房|(?:\d{2}[~～\-－]\d{2}坪)/);
+  const priceMatch = copyText.match(/(?:總價|成家價|首付|訂簽|月付)[^\n，。！!]{1,14}/);
+  const roomMatch = copyText.match(/[1-4][~～\-－至][2-4]房|(?:\d{2}[~～\-－]\d{2}坪)/);
 
   return {
     is_taichung_project: isTaichungProject,
@@ -204,27 +248,47 @@ function fallbackRuleAnalyze(rawAd) {
     price_highlight: priceMatch ? priceMatch[0].trim() : '未公開價格',
     cta_type: text.includes('私訊') ? '私訊洽詢' : text.includes('LINE') ? 'LINE官方帳號' : '預約賞屋',
     ai_summary: `主打${primary}${secondary.length ? `與${secondary[0]}` : ''}的${district}建案廣告。`,
+    ai_source: 'rule',
+    used_image: false,
   };
+}
+
+function parseGeminiJson(rawText) {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned);
 }
 
 /**
  * 使用 Gemini Free API 分析單則廣告
+ * @param {object} rawAd
+ * @param {{ throwOnError?: boolean }} [options]
  */
-export async function analyzeAdWithGemini(rawAd) {
-  const apiKey = process.env.GEMINI_API_KEY;
+export async function analyzeAdWithGemini(rawAd, options = {}) {
+  const { throwOnError = false } = options;
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
+    if (throwOnError) {
+      throw new Error('找不到 GEMINI_API_KEY，請先確認 .env 設定');
+    }
     return fallbackRuleAnalyze(rawAd);
   }
 
   try {
-    const { GoogleGenAI } = await import('@google/genai');
-    const ai = new GoogleGenAI({ apiKey });
+    if (!cachedAiClient || cachedAiKey !== apiKey) {
+      const { GoogleGenAI } = await import('@google/genai');
+      cachedAiClient = new GoogleGenAI({ apiKey });
+      cachedAiKey = apiKey;
+    }
 
     const parts = [
       {
-        text: `粉專名稱：${rawAd.page_name}\n投放平台：${(rawAd.platforms || []).join(', ')}\n標題：${
+        text: `粉專名稱：${rawAd.page_name || ''}\n投放平台：${(rawAd.platforms || []).join(', ')}\n標題：${
           rawAd.link_title || ''
-        }\n廣告文案：\n${rawAd.ad_copy || '（無文字文案，請參考圖片）'}`,
+        }\n副標題：${rawAd.link_description || ''}\n廣告文案：\n${rawAd.ad_copy || '（無文字文案，請參考圖片）'}`,
       },
     ];
 
@@ -233,8 +297,9 @@ export async function analyzeAdWithGemini(rawAd) {
       parts.push({ inlineData: imgData });
     }
 
-    const response = await ai.models.generateContent({
-      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    const modelName = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const response = await cachedAiClient.models.generateContent({
+      model: modelName,
       contents: [{ role: 'user', parts }],
       config: {
         systemInstruction: SYSTEM_PROMPT,
@@ -243,26 +308,55 @@ export async function analyzeAdWithGemini(rawAd) {
       },
     });
 
-    const parsed = JSON.parse(response.text);
+    const parsed = parseGeminiJson(response.text);
+    const meta = response.usageMetadata || {};
+    const promptTokens = Number(meta.promptTokenCount ?? 0);
+    const outputTokens = Number(meta.candidatesTokenCount ?? 0);
+    const thoughtTokens = Number(meta.thoughtsTokenCount ?? 0);
+    const totalTokens = Number(meta.totalTokenCount ?? promptTokens + outputTokens + thoughtTokens);
+
     const primary = APPEAL_LABELS.includes(parsed.primary_appeal) ? parsed.primary_appeal : '格局建材';
-    const secondary = (parsed.secondary_appeals || []).filter(
-      (a) => APPEAL_LABELS.includes(a) && a !== primary
-    );
+    const secondary = [
+      ...new Set(
+        (Array.isArray(parsed.secondary_appeals) ? parsed.secondary_appeals : []).filter(
+          (a) => APPEAL_LABELS.includes(a) && a !== primary
+        )
+      ),
+    ].slice(0, 3);
+
+    const rawDistrict = String(parsed.district || '').trim();
+    let district = TAICHUNG_DISTRICTS.includes(rawDistrict) ? rawDistrict : '';
+    if (!district) {
+      const inferred = inferTaichungDistrict(
+        `${rawDistrict} ${rawAd.page_name || ''} ${rawAd.ad_copy || ''} ${rawAd.link_title || ''}`
+      );
+      district = inferred || '台中市';
+    }
 
     return {
       is_taichung_project: Boolean(parsed.is_taichung_project) && isStrictlyTaichungProject(rawAd),
-      project_name: parsed.project_name || rawAd.page_name || '未命名建案',
-      developer: parsed.developer || '未標示',
-      district: parsed.district || '台中市',
-      zone: parsed.zone || '一般市區',
+      project_name: (parsed.project_name || rawAd.page_name || '未命名建案').trim(),
+      developer: (parsed.developer || '未標示').trim(),
+      district,
+      zone: (parsed.zone || '一般市區').trim(),
       primary_appeal: primary,
       secondary_appeals: secondary,
-      room_types: parsed.room_types || '未標示',
-      price_highlight: parsed.price_highlight || '未公開價格',
-      cta_type: parsed.cta_type || '預約賞屋',
-      ai_summary: parsed.ai_summary || '',
+      room_types: (parsed.room_types || '未標示').trim(),
+      price_highlight: (parsed.price_highlight || '未公開價格').trim(),
+      cta_type: (parsed.cta_type || '預約賞屋').trim(),
+      ai_summary: (parsed.ai_summary || '').trim(),
+      ai_source: 'gemini',
+      ai_model: modelName,
+      used_image: Boolean(imgData),
+      usage: {
+        promptTokenCount: promptTokens,
+        candidatesTokenCount: outputTokens,
+        thoughtsTokenCount: thoughtTokens,
+        totalTokenCount: totalTokens,
+      },
     };
   } catch (err) {
+    if (throwOnError) throw err;
     console.warn(`[Gemini] 廣告 ${rawAd.ad_id} 分析失敗，切換規則分類:`, err.message);
     return fallbackRuleAnalyze(rawAd);
   }

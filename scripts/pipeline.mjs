@@ -14,7 +14,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fetchMetaAds, fetchPagesByIds } from './fetch-meta-ads.mjs';
-import { WATCHLIST_PAGES } from './config.mjs';
+import { SEARCH_KEYWORDS, WATCHLIST_PAGES } from './config.mjs';
 import { analyzeAdWithGemini, isStrictlyTaichungProject, inferTaichungDistrict } from './analyze-with-gemini.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -183,7 +183,23 @@ async function main() {
   const db = await loadExistingData();
 
   const existingById = new Map(db.ads.map((ad) => [ad.ad_id, ad]));
-  const fetchedAds = dryRun ? [] : await fetchMetaAds();
+  const keywordLastRunMap = { ...(db.meta?.keyword_last_run || {}) };
+  const maxKeywordsPerRun = Number(process.env.MAX_KEYWORDS_PER_RUN ?? process.env.MAX_KEYWORDS ?? 25);
+
+  // 依照「從未跑過 → 最久沒跑過」排序關鍵字，確保每次 10:00 / 18:00 輪流覆蓋全台中所有關鍵字與建商，永不卡在前 22 組！
+  const sortedKeywords = [...SEARCH_KEYWORDS].sort(
+    (a, b) => (keywordLastRunMap[a] || 0) - (keywordLastRunMap[b] || 0)
+  );
+  const selectedKeywords = maxKeywordsPerRun > 0 ? sortedKeywords.slice(0, maxKeywordsPerRun) : sortedKeywords;
+
+  const fetchedAds = dryRun
+    ? []
+    : await fetchMetaAds({
+        keywords: selectedKeywords,
+        onTargetCompleted: (kw) => {
+          keywordLastRunMap[kw] = Date.now();
+        },
+      });
   console.log(`[Pipeline] 本次抓取到 ${fetchedAds.length} 則公開付費廣告候選。`);
 
   const newlyAdded = [];
@@ -235,6 +251,7 @@ async function main() {
         last_run_new_count: newlyAdded.length,
         is_sample_data: false,
         expanded_pages: expandedPagesMap,
+        keyword_last_run: keywordLastRunMap,
       },
       ads: allAds,
     };
@@ -311,6 +328,9 @@ async function main() {
         room_types: analysis.room_types,
         price_highlight: analysis.price_highlight,
         ai_summary: analysis.ai_summary,
+        ai_source: analysis.ai_source || 'rule',
+        ai_model: analysis.ai_model || null,
+        ai_analyzed_at: analysis.ai_source === 'gemini' ? nowTaipei : null,
         ad_copy: raw.ad_copy,
         image_url: localImagePath || raw.image_url || null,
         video_url: localVideoPath || raw.video_url || null,
@@ -327,8 +347,9 @@ async function main() {
       existingById.set(record.ad_id, record);
       newlyAdded.push(record);
 
-      // 避免觸發 Gemini 免費額度速率限制
-      await new Promise((r) => setTimeout(r, 1200));
+      // 避免觸發 Gemini 免費額度 15 RPM 速率限制（每則間隔 4.2 秒 ≈ 14 次/分）
+      const aiDelayMs = process.env.GEMINI_API_KEY ? Number(process.env.GEMINI_DELAY_MS || 4200) : 200;
+      await new Promise((r) => setTimeout(r, aiDelayMs));
     }
   }
 
