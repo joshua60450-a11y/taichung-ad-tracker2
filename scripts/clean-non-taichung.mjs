@@ -36,6 +36,7 @@ async function main() {
   }
 
   db.ads = kept;
+  if (db.meta) db.meta.total_ads = kept.length;
   await fs.writeFile(DATA_FILE, JSON.stringify(db, null, 2), 'utf-8');
 
   console.log(`=== 台中建案嚴格清理與行政區校正完成 ===`);

@@ -37,13 +37,13 @@ const OTHER_CITY_RE =
 const OTHER_CITY_FORMAL_RE =
   /(台北市|臺北市|新北市|基隆市|桃園市|新竹市|新竹縣|苗栗縣|苗栗市|彰化縣|彰化市|南投縣|南投市|雲林縣|嘉義市|嘉義縣|台南市|臺南市|高雄市|屏東縣|屏東市|宜蘭縣|宜蘭市|花蓮縣|花蓮市|台東縣|臺東縣)/;
 
-// 明確屬於「非新建案」的產業排除詞
+// 明確屬於「非新建案」的產業排除詞（房仲、裝潢、身心靈、宗教、課程、醫美、餐飲等）
 const NON_PROJECT_RE =
-  /(中古屋|二手屋|房仲|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|租屋|套房出租|包租代管|窗簾|家具|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢統包|油漆|水電|廚具|衛浴改裝|系統櫃|地板施工|採光罩|鐵皮屋|貸款代辦|二胎|法拍屋)/;
+  /(中古屋|二手屋|房仲|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|租屋|套房出租|包租代管|窗簾|家具|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢統包|油漆|水電|廚具|衛浴改裝|系統櫃|地板施工|採光罩|鐵皮屋|貸款代辦|二胎|法拍屋|身心靈|能量屋|佛教|密宗|奇蹟課程|靈性|占卜|塔羅|算命|紫微|命理|神明|梵唱|法會|法師|水晶手鍊|開運招財|財寶福袋|醫美|微整形|牙醫|植牙|中醫診所|補習班|健身房|瑜伽教室|美容美甲)/;
 
-// 建案 / 預售屋 / 新成屋正向特徵（補齊預約鑑賞、參觀、開箱、住宅等常見文案詞）
+// 建案 / 預售屋 / 新成屋正向特徵（移除立即預約、線上預約、早鳥、公開等跨產業通用詞）
 const REAL_ESTATE_PROJECT_RE =
-  /(建案|預售|新成屋|成屋|賞屋|預約鑑賞|預約參觀|搶先預約|立即預約|線上預約|VIP預約|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|訂簽|工程零付款|重劃區|建商|建設|完銷|純住宅|好宅|豪宅|精品宅|坪效|公設|[1-4]房|\d{2}[~～\-－]\d{2}坪|透天|別墅|成家價|早鳥|公開|開案|潛銷|限量戶|廣告戶|交屋)/;
+  /(建案|預售|新成屋|成屋|賞屋|預約賞屋|預約鑑賞|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|訂簽|工程零付款|重劃區|建商|建設|完銷|純住宅|住宅大樓|好宅|豪宅|精品宅|坪效|公設|[1-4]房|\d{2}[~～\-－]\d{2}坪|地坪|建坪|透天|別墅|成家價|開案|潛銷|限量戶|廣告戶|交屋|新案|戶型|平面車位|基地位置|幸福基地)/;
 
 /**
  * 零漏洞嚴格驗證是否為「台中市建案」（可供抓取後與 npm run clean 共用）
@@ -52,7 +52,7 @@ export function isStrictlyTaichungProject(adLike) {
   const headerText = [adLike.page_name, adLike.project_name, adLike.link_title].filter(Boolean).join(' ');
   const fullText = [headerText, adLike.ad_copy, adLike.link_description].filter(Boolean).join(' ');
 
-  // 1. 排除非新建案產業（房仲、窗簾、家具、裝潢等）— 連必抓/展開粉專也一樣把關
+  // 1. 排除非新建案產業（房仲、窗簾、家具、裝潢、身心靈宗教等）— 連必抓/展開粉專也一樣把關
   if (NON_PROJECT_RE.test(fullText)) return false;
 
   const hasTaichungPhone = TAICHUNG_PHONE_RE.test(fullText);
@@ -77,11 +77,15 @@ export function isStrictlyTaichungProject(adLike) {
     return false;
   }
 
-  // 6. 通過以上外縣市檢查後，若來自「指定必抓粉專」或「已驗證的台中建案粉專自動展開」，
-  //    允許較短文案（沒重複寫台中）也能順利保留！
-  if (adLike.from_watchlist || adLike.from_verified_page) return true;
+  // 6. 指定必抓粉專（使用者手動加入 WATCHLIST_PAGES）允許短文案不重複寫台中與建案詞
+  if (adLike.from_watchlist) return true;
 
-  // 7. 一般關鍵字抓到的廣告：必須具備明確台中獨有訊號或台中市話
+  // 7. 已驗證的台中建案粉專自動展開：允許不重複寫「台中」，但仍必須具備建案正向特徵（避免誤入非建案粉專被整頁展開！）
+  if (adLike.from_verified_page) {
+    return REAL_ESTATE_PROJECT_RE.test(fullText);
+  }
+
+  // 8. 一般關鍵字抓到的廣告：必須同時具備「明確台中訊號」與「建案正向特徵」
   if (!TAICHUNG_EXCLUSIVE_RE.test(fullText) && !hasTaichungPhone) return false;
 
   return REAL_ESTATE_PROJECT_RE.test(fullText);
