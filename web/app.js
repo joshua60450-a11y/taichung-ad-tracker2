@@ -82,17 +82,31 @@ let multiProjectPageIds = new Set();
 
 function rebuildProjectIndex() {
   const pageProjects = new Map();
+  const pageRawNames = new Map();
   for (const ad of state.ads) {
     const pid = ad.page_id ? String(ad.page_id) : '';
     if (!pid) continue;
-    const norm = (ad.project_name || '').replace(/\s+/g, '').toLowerCase();
+    const pgNorm = (ad.page_name || '').replace(/[\s｜|・\-—]/g, '').toLowerCase();
+    if (pgNorm) pageRawNames.set(pid, pgNorm);
+    const norm = (ad.project_name || '').replace(/[\s｜|・\-—]/g, '').toLowerCase();
     if (!norm || norm === '未命名建案' || norm === '未知建案') continue;
     if (!pageProjects.has(pid)) pageProjects.set(pid, new Set());
     pageProjects.get(pid).add(norm);
   }
-  multiProjectPageIds = new Set(
-    [...pageProjects.entries()].filter(([, names]) => names.size > 1).map(([pid]) => pid)
-  );
+  const multi = new Set();
+  for (const [pid, nameSet] of pageProjects.entries()) {
+    const pgNorm = pageRawNames.get(pid) || '';
+    // 排除僅填回粉專名本身的項目，再檢查是否存在互不包含的 2 個以上不同案名
+    const names = [...nameSet].filter((n) => n !== pgNorm);
+    const distinctRoots = [];
+    for (const n of names.sort((a, b) => a.length - b.length)) {
+      if (!distinctRoots.some((r) => n.includes(r) || r.includes(n))) {
+        distinctRoots.push(n);
+      }
+    }
+    if (distinctRoots.length > 1) multi.add(pid);
+  }
+  multiProjectPageIds = multi;
 }
 
 function getCanonicalProjectName(ad) {
@@ -591,6 +605,13 @@ function createAdCardHtml(ad) {
               <span>${escapeHtml(ad.district)}${ad.zone && ad.zone !== '一般市區' ? `・${escapeHtml(ad.zone)}` : ''}</span>
               <span>·</span>
               <span>${escapeHtml(ad.creative_type)}</span>
+              ${
+                Number(ad.collation_count) > 1
+                  ? `<span>·</span><span class="collation-badge" title="Meta 廣告檔案庫折疊顯示：共有 ${Number(
+                      ad.collation_count
+                    )} 則廣告使用此相同素材與文案">×${Number(ad.collation_count)} 同素材</span>`
+                  : ''
+              }
             </div>
           </div>
         </div>
@@ -868,17 +889,33 @@ function renderLibrary() {
   const isProjectMode = Boolean(state.filters.projectName || state.filters.pageId);
   if (banner) {
     if (isProjectMode) {
-      const totalForProject = getProjectAdCountByParams(state.filters.projectName, state.filters.pageId);
+      const allProjectAds = state.ads.filter((item) =>
+        matchesProjectFilter(item, state.filters.projectName, state.filters.pageId)
+      );
+      const totalForProject = allProjectAds.length;
+      const activeForProject = allProjectAds.filter((a) => a.status !== 'ended');
+      const endedCount = totalForProject - activeForProject.length;
+      const sumCollation = (arr) => arr.reduce((s, a) => s + Math.max(1, Number(a.collation_count) || 1), 0);
+      const activeCollated = sumCollation(activeForProject);
+      const listCollated = sumCollation(list);
+
       const titleText =
         state.filters.projectName ||
         list[0]?.page_name ||
         list[0]?.project_name ||
         `粉專 #${state.filters.pageId}`;
       document.getElementById('project-banner-title').textContent = titleText;
-      document.getElementById('project-banner-count').textContent =
-        list.length < totalForProject
-          ? `顯示 ${list.length} / 共 ${totalForProject} 則廣告`
-          : `共 ${list.length} 則廣告`;
+
+      const parts = [];
+      if (list.length < totalForProject) {
+        parts.push(`顯示 ${list.length} / 歷史共 ${totalForProject} 組素材`);
+        if (listCollated > list.length) parts.push(`含同素材多版本共 ${listCollated} 則`);
+      } else {
+        parts.push(`投放中 ${activeForProject.length} 組素材`);
+        if (activeCollated > activeForProject.length) parts.push(`含同素材多版本共 ${activeCollated} 則`);
+        if (endedCount > 0) parts.push(`已下架 ${endedCount} 組`);
+      }
+      document.getElementById('project-banner-count').textContent = parts.join('・');
 
       const uniquePageIds = [...new Set(list.map((a) => (a.page_id ? String(a.page_id) : '')).filter(Boolean))];
       const bannerPageId = state.filters.pageId || (uniquePageIds.length === 1 ? uniquePageIds[0] : '');
@@ -899,11 +936,13 @@ function renderLibrary() {
     }
   }
 
+  const listCollatedTotal = list.reduce((s, a) => s + Math.max(1, Number(a.collation_count) || 1), 0);
+  const collatedSuffix = listCollatedTotal > list.length ? `（含同素材多版本共 ${listCollatedTotal} 則）` : '';
   document.getElementById('library-result-summary').textContent = isProjectMode
-    ? `目前檢視「${state.filters.projectName || `粉專 #${state.filters.pageId}`}」：共 ${list.length} 則廣告（總庫 ${
-        state.ads.length
-      } 則）`
-    : `共符合 ${list.length} 則台中建案付費廣告（總庫 ${state.ads.length} 則）`;
+    ? `目前檢視「${state.filters.projectName || `粉專 #${state.filters.pageId}`}」：共 ${
+        list.length
+      } 組廣告素材${collatedSuffix}（總庫 ${state.ads.length} 組）`
+    : `共符合 ${list.length} 則台中建案付費廣告${collatedSuffix}（總庫 ${state.ads.length} 則）`;
 
   grid.innerHTML = '';
   if (list.length === 0) {
@@ -920,6 +959,8 @@ function renderLibrary() {
 
 function createProjectCardHtml(p) {
   const maxDays = Math.max(...p.ads.map((a) => a.days_active || 1));
+  const activeAds = p.ads.filter((a) => a.status !== 'ended');
+  const activeCollated = activeAds.reduce((s, a) => s + Math.max(1, Number(a.collation_count) || 1), 0);
   const allAppeals = [...new Set(p.ads.flatMap((a) => [a.primary_appeal, ...(a.secondary_appeals || [])]))];
   const platforms = [...new Set(p.ads.flatMap((a) => a.platforms || []))];
   const projectHref = buildProjectHref(p.project_name, p.page_id);
@@ -940,14 +981,21 @@ function createProjectCardHtml(p) {
     p.zone
   )}</div>
         </div>
-        <span class="days-badge ${p.ads.length > 1 ? 'hot' : ''}">
-          ${p.ads.length} 支廣告${p.ads.length > 1 ? '（多切角）' : ''}
+        <span class="days-badge ${p.ads.length > 1 ? 'hot' : ''}" title="投放中 ${activeAds.length} 組／歷史共 ${
+    p.ads.length
+  } 組${activeCollated > activeAds.length ? `／含同素材多版本共 ${activeCollated} 則` : ''}">
+          ${activeAds.length} 組投放中${p.ads.length > activeAds.length ? `（歷史 ${p.ads.length}）` : ''}
         </span>
       </div>
 
       <div class="project-stats">
         <span>最長投放：<strong>${maxDays} 天</strong></span>
         <span>投放版位：<strong>${platforms.join(' / ')}</strong></span>
+        ${
+          activeCollated > activeAds.length
+            ? `<span>含同素材多版本：<strong>共 ${activeCollated} 則</strong></span>`
+            : ''
+        }
       </div>
 
       <div>
@@ -1180,6 +1228,8 @@ function openAdModal(adId) {
       '<div class="modal-media-empty">此廣告暫無本機圖片素材，請點擊下方「前往 Meta 廣告檔案庫 ↗」檢視原素材。</div>';
   }
 
+  const cc = Math.max(1, Number(ad.collation_count) || 1);
+  const ccNote = cc > 1 ? `（×${cc} 則同素材共用）` : '';
   document.getElementById('modal-specs').innerHTML = `
     <div class="spec-cell"><span class="spec-k">價格 / 付款亮點</span><span class="spec-v">${escapeHtml(
       ad.price_highlight
@@ -1187,12 +1237,12 @@ function openAdModal(adId) {
     <div class="spec-cell"><span class="spec-k">房型坪數</span><span class="spec-v">${escapeHtml(
       ad.room_types
     )}</span></div>
-    <div class="spec-cell"><span class="spec-k">投放天數 / 開始日</span><span class="spec-v">已投放 ${
-      ad.days_active
-    } 天（${escapeHtml(ad.start_date)} 起）</span></div>
+    <div class="spec-cell"><span class="spec-k">投放天數 / 開始日</span><span class="spec-v">${
+      ad.status === 'ended' ? `已下架・共 ${ad.days_active} 天` : `已投放 ${ad.days_active} 天`
+    }（${escapeHtml(ad.start_date)} 起）</span></div>
     <div class="spec-cell"><span class="spec-k">平台 / 素材 / 導流</span><span class="spec-v">${escapeHtml(
       (ad.platforms || []).join(', ')
-    )}｜${escapeHtml(ad.creative_type)}｜${escapeHtml(ad.cta_type)}</span></div>
+    )}｜${escapeHtml(ad.creative_type)}${escapeHtml(ccNote)}｜${escapeHtml(ad.cta_type)}</span></div>
   `;
 
   document.getElementById('modal-ai-summary').textContent = ad.ai_summary || '無摘要';

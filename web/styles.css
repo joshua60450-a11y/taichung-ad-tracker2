@@ -1157,6 +1157,17 @@ body {
   flex-shrink: 0;
 }
 
+.collation-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-secondary);
+  background: var(--accent-secondary-soft);
+  padding: 0 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
 .ad-author-name-row {
   display: flex;
   align-items: center;

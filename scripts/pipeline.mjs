@@ -184,32 +184,63 @@ async function main() {
   await loadDotEnv();
   console.log(`=== 台中建案廣告本機追蹤啟動（${getTaipeiISOString().slice(0, 16).replace('T', ' ')}）===`);
 
+  const argv = process.argv.slice(2);
+  const forcePush = argv.includes('--push');
+  const singlePageIds = argv
+    .filter((a) => a.startsWith('--page=') || /^\d{8,20}$/.test(a))
+    .map((a) => a.replace(/^--page=/, '').trim())
+    .filter(Boolean);
+
   const dryRun = process.env.DRY_RUN === 'true';
   const db = await loadExistingData();
 
   const existingById = new Map(db.ads.map((ad) => [ad.ad_id, ad]));
   const keywordLastRunMap = { ...(db.meta?.keyword_last_run || {}) };
-  const maxKeywordsPerRun = Number(process.env.MAX_KEYWORDS_PER_RUN ?? process.env.MAX_KEYWORDS ?? 25);
+  const expandedPagesMap = { ...(db.meta?.expanded_pages || {}) };
+  const completedFullPages = new Set(); // 僅記錄「確定捲到底」的粉專，避免未捲完就誤把活著的廣告標成 ended！
 
-  // 依照「從未跑過 → 最久沒跑過」排序關鍵字，確保每次 10:00 / 18:00 輪流覆蓋全台中所有關鍵字與建商，永不卡在前 22 組！
-  const sortedKeywords = [...SEARCH_KEYWORDS].sort(
-    (a, b) => (keywordLastRunMap[a] || 0) - (keywordLastRunMap[b] || 0)
-  );
-  const selectedKeywords = maxKeywordsPerRun > 0 ? sortedKeywords.slice(0, maxKeywordsPerRun) : sortedKeywords;
+  const recordPageCompletion = ({ page_id, adIds, reachedEnd }) => {
+    const pid = String(page_id || '');
+    if (!pid) return;
+    if (reachedEnd && adIds.size > 0) {
+      completedFullPages.add(pid);
+    }
+    expandedPagesMap[pid] = Date.now();
+  };
 
-  const fetchedAds = dryRun
-    ? []
-    : await fetchMetaAds({
+  let fetchedAds = [];
+  if (!dryRun) {
+    if (singlePageIds.length > 0) {
+      console.log(`[Pipeline] 單一粉專即時同步模式：${singlePageIds.join(', ')}`);
+      const watchlistSet = new Set((WATCHLIST_PAGES || []).map((p) => String(p.page_id)));
+      fetchedAds = await fetchPagesByIds(
+        singlePageIds.map((id) => ({ page_id: id, label: `即時同步粉專 ${id}` })),
+        {
+          pageMaxScrolls: Number(process.env.PAGE_MAX_SCROLLS || 40),
+          onPageCompleted: recordPageCompletion,
+          markAsWatchlist: singlePageIds.every((id) => watchlistSet.has(id)),
+        }
+      );
+    } else {
+      const maxKeywordsPerRun = Number(process.env.MAX_KEYWORDS_PER_RUN ?? process.env.MAX_KEYWORDS ?? 25);
+      // 依照「從未跑過 → 最久沒跑過」排序關鍵字，確保每次 10:00 / 18:00 輪流覆蓋全台中所有關鍵字與建商，永不卡在前 22 組！
+      const sortedKeywords = [...SEARCH_KEYWORDS].sort(
+        (a, b) => (keywordLastRunMap[a] || 0) - (keywordLastRunMap[b] || 0)
+      );
+      const selectedKeywords = maxKeywordsPerRun > 0 ? sortedKeywords.slice(0, maxKeywordsPerRun) : sortedKeywords;
+      fetchedAds = await fetchMetaAds({
         keywords: selectedKeywords,
         onTargetCompleted: (kw) => {
           keywordLastRunMap[kw] = Date.now();
         },
+        onPageCompleted: recordPageCompletion,
       });
+    }
+  }
   console.log(`[Pipeline] 本次抓取到 ${fetchedAds.length} 則公開付費廣告候選。`);
 
   const newlyAdded = [];
   const seenAdIdsThisRun = new Set();
-  const expandedActivePageIds = new Map(); // page_id -> Set<ad_id>
   const nowTaipei = getTaipeiISOString();
 
   function buildAndSortAds() {
@@ -220,14 +251,14 @@ async function main() {
     const list = allExisting
       .filter((ad) => isStrictlyTaichungProject(ad, { verifiedPageIds }))
       .map((ad) => {
-        // 若該粉專本次有成功展開並抓到活躍廣告，但這則舊廣告沒出現，即判定為已下架
+        // 僅當該粉專本次「確定捲到底」且有抓到活躍廣告，但這則舊廣告沒出現時，才判定為已下架
         const pid = ad.page_id ? String(ad.page_id) : null;
         let status = ad.status || 'active';
         if (seenAdIdsThisRun.has(ad.ad_id)) {
           status = 'active';
-        } else if (pid && expandedActivePageIds.has(pid) && expandedActivePageIds.get(pid).size > 0) {
+        } else if (pid && completedFullPages.has(pid)) {
           status = 'ended';
-        } else if (ad.last_seen_at) {
+        } else if (singlePageIds.length === 0 && ad.last_seen_at) {
           const lastSeenMs = new Date(ad.last_seen_at).getTime();
           if (!Number.isNaN(lastSeenMs) && nowMs - lastSeenMs > FIVE_DAYS_MS) {
             status = 'ended';
@@ -245,11 +276,13 @@ async function main() {
     return list;
   }
 
-  async function saveCheckpoint(expandedPagesMap) {
+  async function saveCheckpoint() {
     if (dryRun) return [];
     const allAds = buildAndSortAds();
     const updatedDb = {
       meta: {
+        ...(db.meta || {}),
+        total_ads: allAds.length,
         last_updated: nowTaipei,
         schedule_tw: ['10:00', '18:00'],
         source_mode: 'local_playwright',
@@ -270,11 +303,6 @@ async function main() {
   async function ingestCandidates(candidates) {
     for (const raw of candidates) {
       seenAdIdsThisRun.add(raw.ad_id);
-      if ((raw.from_watchlist || raw.from_verified_page) && raw.page_id) {
-        const pid = String(raw.page_id);
-        if (!expandedActivePageIds.has(pid)) expandedActivePageIds.set(pid, new Set());
-        expandedActivePageIds.get(pid).add(raw.ad_id);
-      }
 
       if (existingById.has(raw.ad_id)) {
         const prev = existingById.get(raw.ad_id);
@@ -286,6 +314,9 @@ async function main() {
         }
         prev.days_active = calcDaysActive(prev.start_date);
         if (!prev.page_id && raw.page_id) prev.page_id = raw.page_id;
+        // 同步最新折疊同素材版本數（collation_count）
+        if (raw.collation_count) prev.collation_count = Math.max(1, Number(raw.collation_count) || 1);
+        if (raw.collation_id) prev.collation_id = raw.collation_id;
         // 補救先前尚未落地備份到本地的圖片與影片
         if ((!prev.image_url || !prev.image_url.startsWith('./assets/')) && raw.image_url) {
           prev.image_url = (await downloadCreativeImage(raw.ad_id, raw.image_url)) || raw.image_url;
@@ -342,6 +373,8 @@ async function main() {
         ad_copy: raw.ad_copy,
         image_url: localImagePath || raw.image_url || null,
         video_url: localVideoPath || raw.video_url || null,
+        collation_count: Math.max(1, Number(raw.collation_count) || 1),
+        collation_id: raw.collation_id || null,
         ad_library_url: raw.ad_library_url,
         from_watchlist: Boolean(raw.from_watchlist),
         from_verified_page: Boolean(raw.from_verified_page),
@@ -361,19 +394,18 @@ async function main() {
     }
   }
 
-  // 階段一：處理指定必抓粉專 + 52 組台中關鍵字抓到的候選廣告
+  // 階段一：處理指定必抓粉專 + 輪替關鍵字（或 --page 指定的單一粉專）
   await ingestCandidates(fetchedAds);
 
   // 階段一完成即先存檔一次（防中途關機或中斷遺失進度）
-  const expandedPagesMap = { ...(db.meta?.expanded_pages || {}) };
   if (!dryRun) {
-    await saveCheckpoint(expandedPagesMap);
+    await saveCheckpoint();
     console.log('[Pipeline] 階段一進度已安全存檔。');
   }
 
-  // 階段二：自動順藤摸瓜展開「已確認的台中建案粉專」其餘投放中廣告（補齊同粉專第 2、3 則漏抓廣告！）
-  const maxExpandPages = Number(process.env.MAX_EXPAND_PAGES ?? 40);
-  if (!dryRun && maxExpandPages > 0) {
+  // 階段二：自動順藤摸瓜展開「已確認的台中建案粉專」其餘投放中廣告（單一粉專同步模式略過）
+  const maxExpandPages = Number(process.env.MAX_EXPAND_PAGES ?? 70);
+  if (!dryRun && singlePageIds.length === 0 && maxExpandPages > 0) {
     const watchlistIds = new Set((WATCHLIST_PAGES || []).map((p) => String(p.page_id)));
     const candidatePages = new Map();
 
@@ -394,23 +426,36 @@ async function main() {
 
     if (pagesToExpand.length > 0) {
       console.log(
-        `[Pipeline] 階段二：自動展開 ${pagesToExpand.length} / ${candidatePages.size} 個台中建案粉專，補齊同粉專其餘投放中廣告...`
+        `[Pipeline] 階段二：自動展開 ${pagesToExpand.length} / ${candidatePages.size} 個台中建案粉專，完整捲到底補齊所有投放中廣告...`
       );
-      const expandedAds = await fetchPagesByIds(pagesToExpand);
-      const ts = Date.now();
-      for (const p of pagesToExpand) expandedPagesMap[p.page_id] = ts;
-      console.log(`[Pipeline] 階段二共掃描到 ${expandedAds.length} 則同粉專廣告，進行去重與補齊...`);
+      const expandedAds = await fetchPagesByIds(pagesToExpand, {
+        onPageCompleted: recordPageCompletion,
+      });
+      console.log(`[Pipeline] 階段二共掃描到 ${expandedAds.length} 組同粉專廣告，進行去重與補齊...`);
       await ingestCandidates(expandedAds);
     }
   }
 
   if (!dryRun) {
-    const allAds = await saveCheckpoint(expandedPagesMap);
+    const allAds = await saveCheckpoint();
     const activeCount = allAds.filter((a) => a.status !== 'ended').length;
     console.log(
-      `[Pipeline] 完成！總計 ${allAds.length} 則真實台中建案廣告（投放中 ${activeCount} 則，本次新增 ${newlyAdded.length} 則）。`
+      `[Pipeline] 完成！總計 ${allAds.length} 組真實台中建案廣告（投放中 ${activeCount} 組，本次新增 ${newlyAdded.length} 組）。`
     );
-    await sendDiscordNotification(newlyAdded, activeCount);
+    for (const pid of singlePageIds) {
+      const pAds = allAds.filter((a) => String(a.page_id || '') === pid);
+      const pActive = pAds.filter((a) => a.status !== 'ended');
+      const pEnded = pAds.length - pActive.length;
+      const pCollationSum = pActive.reduce((s, a) => s + Math.max(1, Number(a.collation_count) || 1), 0);
+      const name = pAds[0]?.page_name || pid;
+      console.log(
+        `  📌 粉專「${name}」(${pid})：投放中 ${pActive.length} 組素材（含同素材多版本共 ${pCollationSum} 則）｜已下架 ${pEnded} 組｜歷史總計 ${pAds.length} 組`
+      );
+    }
+    if (singlePageIds.length === 0) {
+      await sendDiscordNotification(newlyAdded, activeCount);
+    }
+    if (forcePush) process.env.AUTO_GIT_PUSH = 'true';
     autoGitPushIfEnabled();
   } else {
     console.log(`[DRY RUN] 測試完成，目前資料庫共 ${existingById.size} 則廣告。`);

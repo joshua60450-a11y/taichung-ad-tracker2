@@ -48,10 +48,10 @@ function unixOrIsoToDate(val) {
 /**
  * 遞迴搜尋 Meta GraphQL / SSR JSON 中所有符合廣告物件特徵的節點
  */
-function extractAdsFromGraphQLPayload(obj, foundMap, target) {
+function extractAdsFromGraphQLPayload(obj, foundMap, target, targetAdIds = null) {
   if (!obj || typeof obj !== 'object') return;
   if (Array.isArray(obj)) {
-    for (const item of obj) extractAdsFromGraphQLPayload(item, foundMap, target);
+    for (const item of obj) extractAdsFromGraphQLPayload(item, foundMap, target, targetAdIds);
     return;
   }
 
@@ -61,15 +61,22 @@ function extractAdsFromGraphQLPayload(obj, foundMap, target) {
     const adId = String(rawAdId);
     const snap = obj.snapshot;
     const rawPageId = obj.page_id || obj.pageID || snap.page_id || snap.pageID || target.page_id || null;
+    const collationCount = Math.max(1, Number(obj.collation_count ?? obj.collationCount ?? 1) || 1);
+    const collationId = obj.collation_id || obj.collationID || null;
+
+    if (targetAdIds) targetAdIds.add(adId);
 
     if (!foundMap.has(adId)) {
+      const cardTexts = (snap.cards || [])
+        .map((c) => [c?.title, c?.body, c?.link_description].filter(Boolean).join(' '))
+        .filter(Boolean);
       const bodyText =
         (typeof snap.body === 'string' ? snap.body : snap.body?.text) ||
         snap.cards?.[0]?.body ||
         '';
       const titleText = snap.title || snap.cards?.[0]?.title || '';
       const linkDesc = snap.link_description || snap.cards?.[0]?.link_description || '';
-      const fullCopy = (bodyText || [titleText, linkDesc].filter(Boolean).join('\n')).trim();
+      const fullCopy = (bodyText || cardTexts.join('\n') || [titleText, linkDesc].filter(Boolean).join('\n')).trim();
 
       const images = [...(snap.images || []), ...(snap.extra_images || [])];
       const videos = [...(snap.videos || []), ...(snap.extra_videos || [])];
@@ -111,27 +118,33 @@ function extractAdsFromGraphQLPayload(obj, foundMap, target) {
         video_url: firstVideo,
         cta_text: snap.cta_text || cards[0]?.cta_text || null,
         link_url: snap.link_url || cards[0]?.link_url || null,
+        collation_count: collationCount,
+        collation_id: collationId ? String(collationId) : null,
         ad_library_url: `https://www.facebook.com/ads/library/?id=${adId}`,
         matched_keyword: target.label,
         from_watchlist: Boolean(target.from_watchlist),
       });
-    } else if (target.from_watchlist) {
-      // 若同一則廣告後來在指定粉專抓到，補上標記與 page_id
+    } else {
       const existing = foundMap.get(adId);
-      existing.from_watchlist = true;
+      if (target.from_watchlist) existing.from_watchlist = true;
       if (!existing.page_id && rawPageId) existing.page_id = String(rawPageId);
+      if (collationCount > (existing.collation_count || 1)) existing.collation_count = collationCount;
+      if (!existing.collation_id && collationId) existing.collation_id = String(collationId);
     }
 
-    // 若此物件還包著 collated_results（多組關聯廣告），繼續遞迴避免漏抓
+    // 若此物件還包著 collated_results / collatedResults（多組關聯廣告），繼續遞迴避免漏抓
     if (Array.isArray(obj.collated_results)) {
-      extractAdsFromGraphQLPayload(obj.collated_results, foundMap, target);
+      extractAdsFromGraphQLPayload(obj.collated_results, foundMap, target, targetAdIds);
+    }
+    if (Array.isArray(obj.collatedResults)) {
+      extractAdsFromGraphQLPayload(obj.collatedResults, foundMap, target, targetAdIds);
     }
     return;
   }
 
   for (const val of Object.values(obj)) {
     if (val && typeof val === 'object') {
-      extractAdsFromGraphQLPayload(val, foundMap, target);
+      extractAdsFromGraphQLPayload(val, foundMap, target, targetAdIds);
     }
   }
 }
@@ -143,7 +156,8 @@ export async function fetchMetaAds(options = {}) {
   const maxKeywords = Number(process.env.MAX_KEYWORDS ?? options.maxKeywords ?? 0);
   const allKeywords = options.keywords || SEARCH_KEYWORDS;
   const keywords = maxKeywords > 0 ? allKeywords.slice(0, maxKeywords) : allKeywords;
-  const maxScrolls = Math.max(1, Number(process.env.MAX_SCROLLS ?? options.maxScrolls ?? 6));
+  const keywordMaxScrolls = Math.max(1, Number(process.env.MAX_SCROLLS ?? options.maxScrolls ?? 8));
+  const pageMaxScrolls = Math.max(1, Number(process.env.PAGE_MAX_SCROLLS ?? options.pageMaxScrolls ?? 30));
   const watchlist = options.watchlist || WATCHLIST_PAGES || [];
   const headed = process.env.HEADED === 'true';
 
@@ -151,6 +165,7 @@ export async function fetchMetaAds(options = {}) {
     ...watchlist.map((p) => ({
       label: `指定粉專：${p.label || p.page_id}`,
       page_id: String(p.page_id),
+      is_page_view: true,
       from_watchlist: true,
       url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=TW&is_targeted_country=false&media_type=all&search_type=page&view_all_page_id=${encodeURIComponent(
         p.page_id
@@ -159,6 +174,7 @@ export async function fetchMetaAds(options = {}) {
     ...keywords.map((kw) => ({
       label: kw,
       page_id: null,
+      is_page_view: false,
       from_watchlist: false,
       url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=TW&is_targeted_country=false&media_type=all&q=${encodeURIComponent(
         kw
@@ -192,36 +208,47 @@ export async function fetchMetaAds(options = {}) {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   });
 
-  let currentTarget = { label: '', page_id: null, from_watchlist: false };
+  let currentTarget = { label: '', page_id: null, is_page_view: false, from_watchlist: false };
+  let currentTargetAdIds = new Set();
+  const pendingResponses = new Set();
 
   try {
     const page = await context.newPage();
 
     // 攔截 Meta Ad Library 公開頁面載入的 GraphQL JSON 回應（鎖定當下的 target 快照避免競態）
-    page.on('response', async (response) => {
+    page.on('response', (response) => {
       const url = response.url();
       if (!url.includes('/api/graphql') && !url.includes('ads/library/async')) return;
       const targetSnapshot = currentTarget;
-      try {
-        const text = await response.text();
-        const lines = text.split('\n').filter((l) => l.trim().length > 0);
-        for (const rawLine of lines) {
-          const clean = rawLine.replace(/^for\s*\(;;\);\s*/, '');
-          try {
-            const parsed = JSON.parse(clean);
-            extractAdsFromGraphQLPayload(parsed, results, targetSnapshot);
-          } catch {
-            // 略過非 JSON 片段
+      const targetIdsSnapshot = currentTargetAdIds;
+      const task = (async () => {
+        try {
+          const text = await response.text();
+          const lines = text.split('\n').filter((l) => l.trim().length > 0);
+          for (const rawLine of lines) {
+            const clean = rawLine.replace(/^for\s*\(;;\);\s*/, '');
+            try {
+              const parsed = JSON.parse(clean);
+              extractAdsFromGraphQLPayload(parsed, results, targetSnapshot, targetIdsSnapshot);
+            } catch {
+              // 略過非 JSON 片段
+            }
           }
+        } catch {
+          // 略過已關閉或無法讀取的回應
         }
-      } catch {
-        // 略過已關閉或無法讀取的回應
-      }
+      })();
+      pendingResponses.add(task);
+      task.finally(() => pendingResponses.delete(task));
     });
 
     for (const target of targets) {
       currentTarget = target;
+      currentTargetAdIds = new Set();
       const beforeCount = results.size;
+      const maxScrollsForTarget = target.is_page_view ? pageMaxScrolls : keywordMaxScrolls;
+      const idleThreshold = target.is_page_view ? 3 : 2;
+      const scrollWaitMs = target.is_page_view ? 2800 : 2200;
 
       console.log(`[Local Playwright] 查詢：${target.label}`);
       try {
@@ -231,7 +258,8 @@ export async function fetchMetaAds(options = {}) {
           break;
         }
 
-        await page.waitForTimeout(3500);
+        await page.waitForTimeout(3800);
+        if (pendingResponses.size > 0) await Promise.allSettled([...pendingResponses]);
 
         // 1. 解析初始 HTML 內嵌的 SSR JSON（涵蓋廣告數少的單一粉專第一頁）
         const ssrScripts = await page.evaluate(() => {
@@ -242,38 +270,59 @@ export async function fetchMetaAds(options = {}) {
         for (const rawJson of ssrScripts) {
           try {
             const parsed = JSON.parse(rawJson);
-            extractAdsFromGraphQLPayload(parsed, results, target);
+            extractAdsFromGraphQLPayload(parsed, results, target, currentTargetAdIds);
           } catch {
             // 略過無法解析的片段
           }
         }
 
-        // 2. 智慧深入捲動（最多 maxScrolls 次；連續 2 次沒有載入新廣告即提早結束）
+        // 2. 真正捲動至頁面最底部（document.body.scrollHeight），以單頁獨立計數 + 高度變化判斷是否載完！
         let emptyScrollStreak = 0;
-        for (let i = 0; i < maxScrolls; i++) {
-          const countBeforeScroll = results.size;
-          await page.evaluate(() => window.scrollBy(0, 2200));
-          await page.waitForTimeout(2000);
-          if (results.size === countBeforeScroll) {
+        let reachedEnd = false;
+        let scrollsDone = 0;
+        for (let i = 0; i < maxScrollsForTarget; i++) {
+          const countBeforeScroll = currentTargetAdIds.size;
+          const heightBeforeScroll = await page.evaluate(() => document.body?.scrollHeight || 0);
+          await page.evaluate(() => window.scrollTo(0, document.body?.scrollHeight || 0));
+          await page.waitForTimeout(scrollWaitMs);
+          if (pendingResponses.size > 0) await Promise.allSettled([...pendingResponses]);
+          scrollsDone += 1;
+
+          const heightAfterScroll = await page.evaluate(() => document.body?.scrollHeight || 0);
+          if (currentTargetAdIds.size === countBeforeScroll && heightAfterScroll === heightBeforeScroll) {
             emptyScrollStreak += 1;
-            if (emptyScrollStreak >= 2) break;
+            if (emptyScrollStreak >= idleThreshold) {
+              reachedEnd = true;
+              break;
+            }
           } else {
             emptyScrollStreak = 0;
           }
         }
 
-        // 檢查是否出現驗證頁
+        // 檢查是否真的被阻擋（僅當該頁完全沒有抓到任何廣告且出現驗證/強制登入頁時才中止）
         const gateCheck = await page.evaluate(() => {
           const t = document.body?.innerText || '';
-          return (t.includes('驗證') && t.includes('機器人')) || t.includes('Log in to Facebook');
+          const hasAdCard =
+            /(?:廣告檔案庫編號|Library ID|開始刊登)/.test(t) ||
+            document.querySelectorAll('img[src*="fbcdn"]').length >= 4;
+          if (hasAdCard) return false;
+          return (
+            (t.includes('驗證') && t.includes('機器人')) ||
+            t.includes('Log in to Facebook') ||
+            t.includes('登入 Facebook')
+          );
         });
-        if (gateCheck) {
-          console.warn('[Local Playwright] 偵測到登入或驗證提示，已安全停止本次抓取。');
+        if (gateCheck && currentTargetAdIds.size === 0 && results.size === beforeCount) {
+          console.warn('[Local Playwright] 偵測到登入或驗證阻擋頁（此頁無廣告），已安全停止本次抓取，下次排程將從中斷處接續。');
           break;
         }
+        if (options.onTargetCompleted && !target.is_page_view) {
+          options.onTargetCompleted(target.label);
+        }
 
-        // 3. 若 GraphQL 與 SSR 皆未抓到新廣告，啟用 DOM 備援解析
-        if (results.size === beforeCount) {
+        // 3. 若 GraphQL 與 SSR 皆未抓到本頁任何廣告，啟用 DOM 備援解析
+        if (currentTargetAdIds.size === 0) {
           const domCards = await page.evaluate(() => {
             const cards = [];
             const seen = new Set();
@@ -306,6 +355,7 @@ export async function fetchMetaAds(options = {}) {
           });
 
           for (const card of domCards) {
+            currentTargetAdIds.add(card.ad_id);
             if (results.has(card.ad_id)) continue;
             results.set(card.ad_id, {
               ad_id: card.ad_id,
@@ -317,6 +367,8 @@ export async function fetchMetaAds(options = {}) {
               creative_type: card.creative_type,
               image_url: card.image_url,
               video_url: card.video_url,
+              collation_count: 1,
+              collation_id: null,
               ad_library_url: `https://www.facebook.com/ads/library/?id=${card.ad_id}`,
               matched_keyword: target.label,
               from_watchlist: Boolean(target.from_watchlist),
@@ -324,7 +376,24 @@ export async function fetchMetaAds(options = {}) {
           }
         }
 
-        console.log(`  ↳ 累計取得 ${results.size} 則不重複候選廣告`);
+        if (target.is_page_view && target.page_id && options.onPageCompleted) {
+          options.onPageCompleted({
+            page_id: String(target.page_id),
+            adIds: new Set(currentTargetAdIds),
+            reachedEnd,
+            scrollsDone,
+          });
+        }
+
+        if (target.is_page_view) {
+          console.log(
+            `  ↳ 此粉專抓到 ${currentTargetAdIds.size} 組廣告（捲動 ${scrollsDone} 次，${
+              reachedEnd ? '已捲到底' : '達捲動上限'
+            }）｜累計 ${results.size} 組`
+          );
+        } else {
+          console.log(`  ↳ 本次關鍵字 ${currentTargetAdIds.size} 組｜累計取得 ${results.size} 則不重複候選廣告`);
+        }
       } catch (err) {
         console.warn(`[Local Playwright] 查詢「${target.label}」發生錯誤:`, err.message);
       }
@@ -343,18 +412,19 @@ export async function fetchMetaAds(options = {}) {
 /**
  * 階段二：針對已確認的台中建案粉專 page_id，直接用 view_all_page_id 補抓該粉專「全部投放中廣告」
  */
-export async function fetchPagesByIds(pageEntries = []) {
+export async function fetchPagesByIds(pageEntries = [], extraOptions = {}) {
   if (!pageEntries || pageEntries.length === 0) return [];
   const ads = await fetchMetaAds({
     keywords: [],
     watchlist: pageEntries.map((p) =>
       typeof p === 'string' ? { page_id: p, label: `自動展開粉專 ${p}` } : p
     ),
-    maxScrolls: 4,
+    pageMaxScrolls: extraOptions.pageMaxScrolls ?? 30,
+    onPageCompleted: extraOptions.onPageCompleted,
   });
   return ads.map((ad) => ({
     ...ad,
-    from_watchlist: false,
-    from_verified_page: true,
+    from_watchlist: Boolean(extraOptions.markAsWatchlist),
+    from_verified_page: !extraOptions.markAsWatchlist,
   }));
 }
