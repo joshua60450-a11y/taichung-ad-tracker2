@@ -222,7 +222,7 @@ async function main() {
         }
       );
     } else {
-      const maxKeywordsPerRun = Number(process.env.MAX_KEYWORDS_PER_RUN ?? process.env.MAX_KEYWORDS ?? 25);
+      const maxKeywordsPerRun = Number(process.env.MAX_KEYWORDS_PER_RUN ?? process.env.MAX_KEYWORDS ?? 40);
       // 依照「從未跑過 → 最久沒跑過」排序關鍵字，確保每次 10:00 / 18:00 輪流覆蓋全台中所有關鍵字與建商，永不卡在前 22 組！
       const sortedKeywords = [...SEARCH_KEYWORDS].sort(
         (a, b) => (keywordLastRunMap[a] || 0) - (keywordLastRunMap[b] || 0)
@@ -300,7 +300,28 @@ async function main() {
     return allAds;
   }
 
+  let preFilteredCount = 0;
+  let ruleFallbackNewCount = 0;
+
   async function ingestCandidates(candidates) {
+    // 合併「現有資料庫＋本批候選」一起建構已驗證粉專集合，確保同粉專第 2 則能即時保護第 1 則極短文案！
+    const combinedPool = [...existingById.values(), ...candidates];
+    const batchVerifiedIds = buildVerifiedProjectPageIds(combinedPool);
+
+    // 建立同粉專已知行政區對照表，讓極短影片前導文案自動繼承該建案的行政區
+    const pageDistrictMap = new Map();
+    for (const item of combinedPool) {
+      const pid = item?.page_id ? String(item.page_id) : '';
+      if (!pid || pageDistrictMap.has(pid)) continue;
+      if (item.district && item.district !== '台中市') {
+        pageDistrictMap.set(pid, item.district);
+      } else {
+        const inf = inferTaichungDistrict(`${item.page_name || ''} ${item.ad_copy || ''} ${item.link_title || ''}`);
+        if (inf !== '台中市') pageDistrictMap.set(pid, inf);
+      }
+    }
+
+    let addedSinceCheckpoint = 0;
     for (const raw of candidates) {
       seenAdIdsThisRun.add(raw.ad_id);
 
@@ -330,20 +351,36 @@ async function main() {
         if (raw.from_watchlist) prev.from_watchlist = true;
         if (raw.from_verified_page) prev.from_verified_page = true;
         if (!prev.district || prev.district === '台中市') {
+          const pid = prev.page_id ? String(prev.page_id) : '';
           const inferred = inferTaichungDistrict(`${prev.page_name} ${prev.ad_copy} ${prev.link_title || ''}`);
-          if (inferred !== '台中市') prev.district = inferred;
+          prev.district = inferred !== '台中市' ? inferred : pageDistrictMap.get(pid) || prev.district || '台中市';
         }
         continue;
       }
 
-      console.log(`[AI] 分析新廣告 ${raw.ad_id}（${raw.page_name}）...`);
-      const currentVerifiedIds = buildVerifiedProjectPageIds(existingById.values());
-      const analysis = await analyzeAdWithGemini(raw, { verifiedPageIds: currentVerifiedIds });
-
-      if (!analysis.is_taichung_project) {
-        console.log(`  ↳ 排除非台中建案：${raw.page_name}`);
+      // 先跑零成本嚴格過濾器：明確為外縣市／房仲／非建案者直接跳過，省下大量免費 Gemini API 每日額度！
+      if (!isStrictlyTaichungProject(raw, { verifiedPageIds: batchVerifiedIds })) {
+        preFilteredCount += 1;
         continue;
       }
+
+      console.log(`[AI] 分析新廣告 ${raw.ad_id}（${raw.page_name}）...`);
+      const analysis = await analyzeAdWithGemini(raw, { verifiedPageIds: batchVerifiedIds });
+
+      if (!analysis.is_taichung_project) {
+        console.log(`  ↳ Gemini 排除非台中建案：${raw.page_name}`);
+        if (analysis.ai_source === 'gemini') {
+          const aiDelayMs = Number(process.env.GEMINI_DELAY_MS || 4200);
+          await new Promise((r) => setTimeout(r, aiDelayMs));
+        }
+        continue;
+      }
+
+      const pid = raw.page_id ? String(raw.page_id) : '';
+      const resolvedDistrict =
+        analysis.district && analysis.district !== '台中市'
+          ? analysis.district
+          : pageDistrictMap.get(pid) || '台中市';
 
       const localImagePath = await downloadCreativeImage(raw.ad_id, raw.image_url);
       const localVideoPath = await downloadCreativeVideo(raw.ad_id, raw.video_url);
@@ -354,7 +391,7 @@ async function main() {
         project_name: analysis.project_name,
         developer: analysis.developer,
         page_name: raw.page_name,
-        district: analysis.district,
+        district: resolvedDistrict,
         zone: analysis.zone,
         platforms: raw.platforms,
         creative_type: raw.creative_type,
@@ -387,10 +424,20 @@ async function main() {
 
       existingById.set(record.ad_id, record);
       newlyAdded.push(record);
+      if (record.ai_source !== 'gemini') ruleFallbackNewCount += 1;
+      addedSinceCheckpoint += 1;
 
-      // 避免觸發 Gemini 免費額度 15 RPM 速率限制（每則間隔 4.2 秒 ≈ 14 次/分）
-      const aiDelayMs = process.env.GEMINI_API_KEY ? Number(process.env.GEMINI_DELAY_MS || 4200) : 200;
-      await new Promise((r) => setTimeout(r, aiDelayMs));
+      if (!dryRun && addedSinceCheckpoint >= 30) {
+        await saveCheckpoint();
+        addedSinceCheckpoint = 0;
+        console.log(`  💾 中途自動存檔（累計新增 ${newlyAdded.length} 組）`);
+      }
+
+      // 僅在實際呼叫 Gemini 時控速 4.2 秒（≈ 14 次/分，避免超 15 RPM）；規則降級不空等
+      if (analysis.ai_source === 'gemini') {
+        const aiDelayMs = Number(process.env.GEMINI_DELAY_MS || 4200);
+        await new Promise((r) => setTimeout(r, aiDelayMs));
+      }
     }
   }
 
@@ -440,8 +487,13 @@ async function main() {
     const allAds = await saveCheckpoint();
     const activeCount = allAds.filter((a) => a.status !== 'ended').length;
     console.log(
-      `[Pipeline] 完成！總計 ${allAds.length} 組真實台中建案廣告（投放中 ${activeCount} 組，本次新增 ${newlyAdded.length} 組）。`
+      `[Pipeline] 完成！總計 ${allAds.length} 組真實台中建案廣告（投放中 ${activeCount} 組，本次新增 ${newlyAdded.length} 組，預先排除非台中/非建案 ${preFilteredCount} 組省下等量 Gemini 額度）。`
     );
+    if (ruleFallbackNewCount > 0) {
+      console.log(
+        `  ℹ️ 其中 ${ruleFallbackNewCount} 組因 Gemini 暫時額度不足先以規則分類，額度重置後可執行 npm run reanalyze -- --push 補跑 AI 判讀。`
+      );
+    }
     for (const pid of singlePageIds) {
       const pAds = allAds.filter((a) => String(a.page_id || '') === pid);
       const pActive = pAds.filter((a) => a.status !== 'ended');

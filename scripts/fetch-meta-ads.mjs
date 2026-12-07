@@ -156,7 +156,7 @@ export async function fetchMetaAds(options = {}) {
   const maxKeywords = Number(process.env.MAX_KEYWORDS ?? options.maxKeywords ?? 0);
   const allKeywords = options.keywords || SEARCH_KEYWORDS;
   const keywords = maxKeywords > 0 ? allKeywords.slice(0, maxKeywords) : allKeywords;
-  const keywordMaxScrolls = Math.max(1, Number(process.env.MAX_SCROLLS ?? options.maxScrolls ?? 8));
+  const keywordMaxScrolls = Math.max(1, Number(process.env.MAX_SCROLLS ?? options.maxScrolls ?? 12));
   const pageMaxScrolls = Math.max(1, Number(process.env.PAGE_MAX_SCROLLS ?? options.pageMaxScrolls ?? 30));
   const watchlist = options.watchlist || WATCHLIST_PAGES || [];
   const headed = process.env.HEADED === 'true';

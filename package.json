@@ -6,6 +6,7 @@
   "description": "免費個人版台中建案社群廣告（FB / IG / Threads）自動追蹤與 AI 訴求分析系統",
   "scripts": {
     "track": "node scripts/pipeline.mjs",
+    "track:deep": "MAX_KEYWORDS_PER_RUN=0 MAX_SCROLLS=20 MAX_EXPAND_PAGES=120 node scripts/pipeline.mjs",
     "track:dry": "DRY_RUN=true node scripts/pipeline.mjs",
     "sync-page": "node scripts/pipeline.mjs",
     "reanalyze": "node scripts/reanalyze-with-gemini.mjs",
