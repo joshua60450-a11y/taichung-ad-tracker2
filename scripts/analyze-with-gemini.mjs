@@ -37,35 +37,55 @@ const OTHER_CITY_RE =
 const OTHER_CITY_FORMAL_RE =
   /(台北市|臺北市|新北市|基隆市|桃園市|新竹市|新竹縣|苗栗縣|苗栗市|彰化縣|彰化市|南投縣|南投市|雲林縣|嘉義市|嘉義縣|台南市|臺南市|高雄市|屏東縣|屏東市|宜蘭縣|宜蘭市|花蓮縣|花蓮市|台東縣|臺東縣)/;
 
-// 明確屬於「非新建案」的產業排除詞（房仲、裝潢、身心靈、宗教、課程、醫美、餐飲等）
-const NON_PROJECT_RE =
-  /(中古屋|二手屋|房仲|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|租屋|套房出租|包租代管|窗簾|家具|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢統包|油漆|水電|廚具|衛浴改裝|系統櫃|地板施工|採光罩|鐵皮屋|貸款代辦|二胎|法拍屋|身心靈|能量屋|佛教|密宗|奇蹟課程|靈性|占卜|塔羅|算命|紫微|命理|神明|梵唱|法會|法師|水晶手鍊|開運招財|財寶福袋|醫美|微整形|牙醫|植牙|中醫診所|補習班|健身房|瑜伽教室|美容美甲)/;
+// 100% 明確「非新建案」的內文排除詞（絕不放入健身房、瑜伽、身心靈、廚具、家具、診所、補習班等建案公設／生活機能常用詞！）
+const NON_PROJECT_BODY_RE =
+  /(中古屋|二手屋|房仲|永慶不動產|永慶房屋|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀不動產|套房出租|包租代管|法拍屋|貸款代辦|二胎房貸|窗簾專賣|搬家公司|冷氣清洗|洗衣機清洗|裝潢統包|油漆工程|水電維修|衛浴改裝|地板施工|採光罩施工|鐵皮屋搭建|能量屋|佛教密宗|穢跡金剛|奇蹟課程|轉魔成佛|塔羅占卜|算命|紫微斗數|梵唱|財寶福袋|開運招財|水晶手鍊|微整形|美容美甲)/;
 
-// 建案 / 預售屋 / 新成屋正向特徵（移除立即預約、線上預約、早鳥、公開等跨產業通用詞）
+// 僅檢查「粉專名稱／主標題」的非建案產業詞（避免把建案內文介紹公設健身房、贈進口廚具、鄰近診所誤殺）
+const NON_PROJECT_HEADER_RE =
+  /(中古屋|二手屋|房仲|不動產|好房網|遠見房屋|有巢氏|大家房屋|東森房屋|太平洋房屋|群義房屋|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|租屋|套房出租|包租代管|窗簾|家具|傢俱|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢|油漆|水電|廚具|系統櫃|採光罩|鐵皮屋|貸款代辦|二胎|法拍|身心靈|能量屋|靈性|佛教|密宗|占卜|塔羅|算命|命理|紫微|神明|法會|水晶|醫美|微整形|牙醫|植牙|診所|醫師|護理之家|月子中心|補習班|健身房|瑜伽|瑜珈|美容|美甲|美睫|解謎館|密室逃脫|運動島|糊焦瞎|胡椒蝦|燒肉|火鍋|拉麵|咖啡廳|早午餐|手搖飲|餐廳|小吃|民宿|汽車旅館)/;
+
+// 建案 / 預售屋 / 新成屋正向特徵（排除立即預約、線上預約、早鳥、公開等跨行業通用詞，保留完整房地產術語與台中主力建商）
 const REAL_ESTATE_PROJECT_RE =
-  /(建案|預售|新成屋|成屋|賞屋|預約賞屋|預約鑑賞|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|訂簽|工程零付款|重劃區|建商|建設|完銷|純住宅|住宅大樓|好宅|豪宅|精品宅|坪效|公設|[1-4]房|\d{2}[~～\-－]\d{2}坪|地坪|建坪|透天|別墅|成家價|開案|潛銷|限量戶|廣告戶|交屋|新案|戶型|平面車位|基地位置|幸福基地)/;
+  /(建案|預售|新成屋|全新成屋|成屋|賞屋|預約賞屋|預約鑑賞|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|低首付|訂簽|工程零付款|重劃區|建商|建設|地產|完銷|純住宅|住宅大樓|好宅|豪宅|精品宅|飯店宅|花園宅|水岸宅|公園宅|景觀宅|森態宅|學區宅|捷運宅|高鐵宅|高鐵地王|坪效|公設|[1-4]房|純[1-4]房|\d{2}[~～\-－]\d{2}坪|地坪|建坪|透天|別墅|電梯別墅|成家價|字頭|首購|換屋|開案|潛銷|限量戶|廣告戶|交屋|新案|戶型|平面車位|基地位置|幸福基地|雙衛|邊間|棟距|建蔽率|制震|耐震|梯戶比|地上\d+層|冠德|順天|茂洋|亞昕|豐邑|富宇|遠雄|惠宇|興富發|精銳|陸府|寶輝|登陽|鉅虹|大城|坤悅|長虹|總太|國泰建設|櫻花建設|聯聚|龍寶|由鉅|忠泰|雙橡園|慶山|國聚|磐鈺|寶佳|麗寶|勝美|和築|佳泰|太子建設|久樘|坤聯發|德鑫|新業|元城|聚合發|親家|允將|立彩|漢宇|達麗|大華建設|鴻邑|富旺|理仁|宏銓|銳宇|佳福|和宜|協勝|勝興|世朋|永盛昌|新峻|宏廈)/;
 
 /**
- * 零漏洞嚴格驗證是否為「台中市建案」（可供抓取後與 npm run clean 共用）
+ * 檢查單則廣告本身是否為「明確的台中建案」（含失敗原因供 npm run clean 透明顯示）
+ * @param {object} adLike
+ * @param {{ verifiedPageIds?: Set<string> }} [options]
  */
-export function isStrictlyTaichungProject(adLike) {
+export function explainTaichungProjectCheck(adLike, options = {}) {
+  const pageName = String(adLike.page_name || '');
   const headerText = [adLike.page_name, adLike.project_name, adLike.link_title].filter(Boolean).join(' ');
   const fullText = [headerText, adLike.ad_copy, adLike.link_description].filter(Boolean).join(' ');
 
-  // 1. 排除非新建案產業（房仲、窗簾、家具、裝潢、身心靈宗教等）— 連必抓/展開粉專也一樣把關
-  if (NON_PROJECT_RE.test(fullText)) return false;
+  // 1. 排除非新建案產業（標題/粉專嚴格檢查 + 內文僅擋 100% 非建案詞，絕不誤殺公設健身房／廚具／診所機能）
+  const headerBan = pageName.match(NON_PROJECT_HEADER_RE);
+  if (headerBan) return { ok: false, reason: `粉專名含非建案詞「${headerBan[0]}」` };
+
+  const bodyBan = fullText.match(NON_PROJECT_BODY_RE);
+  if (bodyBan) return { ok: false, reason: `內文含非建案詞「${bodyBan[0]}」` };
 
   const hasTaichungPhone = TAICHUNG_PHONE_RE.test(fullText);
   const hasOtherPhone = OTHER_PHONE_RE.test(fullText);
 
   // 2. 外縣市電話區碼一票否決（即使全國建商/房產媒體粉專投台北或高雄案，也一律擋掉）
-  if (hasOtherPhone && !hasTaichungPhone) return false;
+  if (hasOtherPhone && !hasTaichungPhone) {
+    const m = fullText.match(OTHER_PHONE_RE);
+    return { ok: false, reason: `外縣市市話「${(m?.[0] || '').trim()}」` };
+  }
 
   // 3. 粉專名或主標題直接寫外縣市/外縣市重劃區直接排除
-  if (OTHER_CITY_RE.test(headerText) && !/(台中|臺中)/.test(headerText)) return false;
+  if (OTHER_CITY_RE.test(headerText) && !/(台中|臺中)/.test(headerText)) {
+    const m = headerText.match(OTHER_CITY_RE);
+    return { ok: false, reason: `標題含外縣市「${m?.[0] || ''}」` };
+  }
 
   // 4. 內文出現外縣市正式縣市名且沒有「台中市/臺中市」與台中市話，直接排除
-  if (OTHER_CITY_FORMAL_RE.test(fullText) && !/(台中市|臺中市)/.test(fullText) && !hasTaichungPhone) return false;
+  if (OTHER_CITY_FORMAL_RE.test(fullText) && !/(台中市|臺中市)/.test(fullText) && !hasTaichungPhone) {
+    const m = fullText.match(OTHER_CITY_FORMAL_RE);
+    return { ok: false, reason: `內文含外縣市「${m?.[0] || ''}」` };
+  }
 
   // 5. 內文出現外縣市地名/重劃區（例如「員林」「青埔」「竹北」），
   //    但若是真實台中建案順口提到「高鐵到台北 / 台北設計團隊」，只要同時具備台中市話或明確台中獨有行政區/重劃區，就不誤殺！
@@ -74,21 +94,68 @@ export function isStrictlyTaichungProject(adLike) {
       fullText
     );
   if (OTHER_CITY_RE.test(fullText) && !hasTaichungPhone && !hasExplicitTaichungArea) {
-    return false;
+    const m = fullText.match(OTHER_CITY_RE);
+    return { ok: false, reason: `內文含外縣市熱區「${m?.[0] || ''}」且無明確台中基地訊號` };
   }
 
   // 6. 指定必抓粉專（使用者手動加入 WATCHLIST_PAGES）允許短文案不重複寫台中與建案詞
-  if (adLike.from_watchlist) return true;
+  if (adLike.from_watchlist) return { ok: true, reason: 'watchlist' };
 
-  // 7. 已驗證的台中建案粉專自動展開：允許不重複寫「台中」，但仍必須具備建案正向特徵（避免誤入非建案粉專被整頁展開！）
-  if (adLike.from_verified_page) {
-    return REAL_ESTATE_PROJECT_RE.test(fullText);
+  const pid = adLike.page_id ? String(adLike.page_id) : '';
+  const hasRealEstate = REAL_ESTATE_PROJECT_RE.test(fullText);
+
+  // 7. 同粉專已有其他廣告確認為真實台中建案時，允許該粉專的極短文案／純圖片影片廣告一併保留
+  if (pid && options.verifiedPageIds?.has(pid)) {
+    return { ok: true, reason: 'verified_sibling_page' };
   }
 
-  // 8. 一般關鍵字抓到的廣告：必須同時具備「明確台中訊號」與「建案正向特徵」
-  if (!TAICHUNG_EXCLUSIVE_RE.test(fullText) && !hasTaichungPhone) return false;
+  // 8. 階段二自動展開的粉專廣告：允許不重複寫「台中」，但本身需有建案特徵（或屬於 verifiedPageIds）
+  if (adLike.from_verified_page) {
+    return hasRealEstate
+      ? { ok: true, reason: 'verified_page_with_signal' }
+      : { ok: false, reason: '展開粉專廣告缺少建案特徵詞' };
+  }
 
-  return REAL_ESTATE_PROJECT_RE.test(fullText);
+  // 9. 一般關鍵字抓到的廣告：必須同時具備「明確台中訊號」與「建案正向特徵」
+  if (!TAICHUNG_EXCLUSIVE_RE.test(fullText) && !hasTaichungPhone) {
+    return { ok: false, reason: '缺少明確台中地區或 04-2/04-3 市話' };
+  }
+
+  if (!hasRealEstate) {
+    return { ok: false, reason: '缺少房地產建案特徵詞（如預售/建案/2-4房/重劃區等）' };
+  }
+
+  return { ok: true, reason: 'strict_match' };
+}
+
+/**
+ * 從現有廣告集合找出「至少有一則明確符合台中建案特徵、且非黑名單」的粉專 ID，
+ * 讓這些真實建案粉專底下的極短文案／純圖影前導廣告不會被誤刪，
+ * 同時完全擋掉「天使能量屋」「糊焦瞎」這類整頁都沒有建案廣告的雜訊粉專！
+ */
+export function buildVerifiedProjectPageIds(ads) {
+  const verified = new Set();
+  for (const ad of ads || []) {
+    const pid = ad?.page_id ? String(ad.page_id) : '';
+    if (!pid) continue;
+    const pageName = String(ad.page_name || '');
+    const fullText = [ad.page_name, ad.project_name, ad.link_title, ad.ad_copy, ad.link_description]
+      .filter(Boolean)
+      .join(' ');
+    if (NON_PROJECT_HEADER_RE.test(pageName) || NON_PROJECT_BODY_RE.test(fullText)) continue;
+    if (OTHER_PHONE_RE.test(fullText) && !TAICHUNG_PHONE_RE.test(fullText)) continue;
+    if (REAL_ESTATE_PROJECT_RE.test(fullText) && (TAICHUNG_EXCLUSIVE_RE.test(fullText) || TAICHUNG_PHONE_RE.test(fullText))) {
+      verified.add(pid);
+    }
+  }
+  return verified;
+}
+
+/**
+ * 零漏洞嚴格驗證是否為「台中市建案」（可供抓取後與 npm run clean 共用）
+ */
+export function isStrictlyTaichungProject(adLike, options = {}) {
+  return explainTaichungProjectCheck(adLike, options).ok;
 }
 
 /**
@@ -207,10 +274,10 @@ async function fetchImageAsBase64(imageUrl) {
 /**
  * 免費關鍵字規則降級分析器（未設定 GEMINI_API_KEY 時使用）
  */
-function fallbackRuleAnalyze(rawAd) {
+function fallbackRuleAnalyze(rawAd, options = {}) {
   const copyText = `${rawAd.ad_copy || ''} ${rawAd.link_title || ''} ${rawAd.link_description || ''}`;
   const text = `${rawAd.page_name || ''} ${copyText}`;
-  const isTaichungProject = isStrictlyTaichungProject(rawAd);
+  const isTaichungProject = isStrictlyTaichungProject(rawAd, options);
 
   const district = inferTaichungDistrict(text);
   const zone = TAICHUNG_ZONES.find((z) => text.includes(z.replace('重劃區', '').replace('特區', ''))) || '一般市區';
@@ -269,16 +336,17 @@ function parseGeminiJson(rawText) {
 /**
  * 使用 Gemini Free API 分析單則廣告
  * @param {object} rawAd
- * @param {{ throwOnError?: boolean }} [options]
+ * @param {{ throwOnError?: boolean, verifiedPageIds?: Set<string> }} [options]
  */
 export async function analyzeAdWithGemini(rawAd, options = {}) {
-  const { throwOnError = false } = options;
+  const { throwOnError = false, verifiedPageIds } = options;
+  const checkOpts = verifiedPageIds ? { verifiedPageIds } : {};
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     if (throwOnError) {
       throw new Error('找不到 GEMINI_API_KEY，請先確認 .env 設定');
     }
-    return fallbackRuleAnalyze(rawAd);
+    return fallbackRuleAnalyze(rawAd, checkOpts);
   }
 
   try {
@@ -338,7 +406,7 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
     }
 
     return {
-      is_taichung_project: Boolean(parsed.is_taichung_project) && isStrictlyTaichungProject(rawAd),
+      is_taichung_project: Boolean(parsed.is_taichung_project) && isStrictlyTaichungProject(rawAd, checkOpts),
       project_name: (parsed.project_name || rawAd.page_name || '未命名建案').trim(),
       developer: (parsed.developer || '未標示').trim(),
       district,
@@ -362,6 +430,6 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
   } catch (err) {
     if (throwOnError) throw err;
     console.warn(`[Gemini] 廣告 ${rawAd.ad_id} 分析失敗，切換規則分類:`, err.message);
-    return fallbackRuleAnalyze(rawAd);
+    return fallbackRuleAnalyze(rawAd, checkOpts);
   }
 }

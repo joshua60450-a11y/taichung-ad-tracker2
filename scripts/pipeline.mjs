@@ -15,7 +15,12 @@ import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fetchMetaAds, fetchPagesByIds } from './fetch-meta-ads.mjs';
 import { SEARCH_KEYWORDS, WATCHLIST_PAGES } from './config.mjs';
-import { analyzeAdWithGemini, isStrictlyTaichungProject, inferTaichungDistrict } from './analyze-with-gemini.mjs';
+import {
+  analyzeAdWithGemini,
+  buildVerifiedProjectPageIds,
+  isStrictlyTaichungProject,
+  inferTaichungDistrict,
+} from './analyze-with-gemini.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -210,8 +215,10 @@ async function main() {
   function buildAndSortAds() {
     const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
     const nowMs = Date.now();
-    const list = [...existingById.values()]
-      .filter((ad) => isStrictlyTaichungProject(ad))
+    const allExisting = [...existingById.values()];
+    const verifiedPageIds = buildVerifiedProjectPageIds(allExisting);
+    const list = allExisting
+      .filter((ad) => isStrictlyTaichungProject(ad, { verifiedPageIds }))
       .map((ad) => {
         // 若該粉專本次有成功展開並抓到活躍廣告，但這則舊廣告沒出現，即判定為已下架
         const pid = ad.page_id ? String(ad.page_id) : null;
@@ -299,7 +306,8 @@ async function main() {
       }
 
       console.log(`[AI] 分析新廣告 ${raw.ad_id}（${raw.page_name}）...`);
-      const analysis = await analyzeAdWithGemini(raw);
+      const currentVerifiedIds = buildVerifiedProjectPageIds(existingById.values());
+      const analysis = await analyzeAdWithGemini(raw, { verifiedPageIds: currentVerifiedIds });
 
       if (!analysis.is_taichung_project) {
         console.log(`  ↳ 排除非台中建案：${raw.page_name}`);
@@ -369,10 +377,12 @@ async function main() {
     const watchlistIds = new Set((WATCHLIST_PAGES || []).map((p) => String(p.page_id)));
     const candidatePages = new Map();
 
+    const verifiedForExpand = buildVerifiedProjectPageIds(existingById.values());
     for (const ad of existingById.values()) {
       if (!ad.page_id || watchlistIds.has(String(ad.page_id))) continue;
-      if (!isStrictlyTaichungProject(ad)) continue;
       const pid = String(ad.page_id);
+      if (!verifiedForExpand.has(pid)) continue;
+      if (!isStrictlyTaichungProject(ad, { verifiedPageIds: verifiedForExpand })) continue;
       if (!candidatePages.has(pid)) candidatePages.set(pid, ad.page_name || pid);
     }
 

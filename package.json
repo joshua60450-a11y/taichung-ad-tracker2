@@ -9,6 +9,7 @@
     "track:dry": "DRY_RUN=true node scripts/pipeline.mjs",
     "reanalyze": "node scripts/reanalyze-with-gemini.mjs",
     "clean": "node scripts/clean-non-taichung.mjs",
+    "clean:preview": "node scripts/clean-non-taichung.mjs --dry-run",
     "serve": "npx --yes serve web -l 3000"
   },
   "dependencies": {
