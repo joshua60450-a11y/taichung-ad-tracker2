@@ -12,6 +12,7 @@
     "reanalyze": "node scripts/reanalyze-with-gemini.mjs",
     "clean": "node scripts/clean-non-taichung.mjs",
     "clean:preview": "node scripts/clean-non-taichung.mjs --dry-run",
+    "clean:drop-rule": "node scripts/clean-non-taichung.mjs --drop-unverified",
     "serve": "npx --yes serve web -l 3000"
   },
   "dependencies": {

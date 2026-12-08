@@ -17,6 +17,7 @@ import { fetchMetaAds, fetchPagesByIds } from './fetch-meta-ads.mjs';
 import { SEARCH_KEYWORDS, WATCHLIST_PAGES } from './config.mjs';
 import {
   analyzeAdWithGemini,
+  areAllGeminiModelsExhausted,
   buildVerifiedProjectPageIds,
   isStrictlyTaichungProject,
   inferTaichungDistrict,
@@ -300,11 +301,20 @@ async function main() {
     return allAds;
   }
 
+  const requireGemini =
+    Boolean((process.env.GEMINI_API_KEY || '').trim()) && process.env.ALLOW_UNVERIFIED_RULE !== 'true';
   let preFilteredCount = 0;
   let ruleFallbackNewCount = 0;
+  let skippedNoGeminiCount = 0;
+
+  // 僅包含「確實經 Gemini 驗證」或「手動指定必抓粉專」的集合，供短前導文案信任判斷使用（絕不信任未審核候選！）
+  const geminiVerifiedIds = buildVerifiedProjectPageIds(existingById.values(), { geminiOnly: true });
+  for (const p of WATCHLIST_PAGES || []) {
+    if (p?.page_id) geminiVerifiedIds.add(String(p.page_id));
+  }
 
   async function ingestCandidates(candidates) {
-    // 合併「現有資料庫＋本批候選」一起建構已驗證粉專集合，確保同粉專第 2 則能即時保護第 1 則極短文案！
+    // 合併「現有資料庫＋本批候選」建構預篩用粉專集合，讓同粉專極短前導文案能進入 Gemini 審核而不被提前丟棄
     const combinedPool = [...existingById.values(), ...candidates];
     const batchVerifiedIds = buildVerifiedProjectPageIds(combinedPool);
 
@@ -321,8 +331,21 @@ async function main() {
       }
     }
 
+    // 先更新已存在廣告；全新候選則「指定必抓優先 → 文案越長越先審」，讓同粉專完整文案先通過 Gemini 驗證再審極短前導影片
+    const orderedCandidates = [...candidates].sort((a, b) => {
+      const aExist = existingById.has(a.ad_id) ? 1 : 0;
+      const bExist = existingById.has(b.ad_id) ? 1 : 0;
+      if (aExist !== bExist) return bExist - aExist;
+      const aWatch = a.from_watchlist ? 1 : 0;
+      const bWatch = b.from_watchlist ? 1 : 0;
+      if (aWatch !== bWatch) return bWatch - aWatch;
+      const aLen = (a.ad_copy || '').length + (a.link_title || '').length;
+      const bLen = (b.ad_copy || '').length + (b.link_title || '').length;
+      return bLen - aLen;
+    });
+
     let addedSinceCheckpoint = 0;
-    for (const raw of candidates) {
+    for (const raw of orderedCandidates) {
       seenAdIdsThisRun.add(raw.ad_id);
 
       if (existingById.has(raw.ad_id)) {
@@ -358,14 +381,31 @@ async function main() {
         continue;
       }
 
-      // 先跑零成本嚴格過濾器：明確為外縣市／房仲／非建案者直接跳過，省下大量免費 Gemini API 每日額度！
+      // 先跑零成本嚴格過濾器：明確為外縣市／房仲／海外／裝潢清潔／非建案者直接跳過，省下大量免費 Gemini API 每日額度！
       if (!isStrictlyTaichungProject(raw, { verifiedPageIds: batchVerifiedIds })) {
         preFilteredCount += 1;
         continue;
       }
 
+      // 強制 Gemini 把關：若已設定 GEMINI_API_KEY 且所有免費模型額度都已用滿，絕不放行未驗證的 rule 雜訊入庫！
+      if (requireGemini && areAllGeminiModelsExhausted()) {
+        skippedNoGeminiCount += 1;
+        continue;
+      }
+
       console.log(`[AI] 分析新廣告 ${raw.ad_id}（${raw.page_name}）...`);
-      const analysis = await analyzeAdWithGemini(raw, { verifiedPageIds: batchVerifiedIds });
+      const analysis = await analyzeAdWithGemini(raw, {
+        verifiedPageIds: batchVerifiedIds,
+        trustedGeminiPageIds: geminiVerifiedIds,
+      });
+
+      if (requireGemini && analysis.ai_source !== 'gemini') {
+        skippedNoGeminiCount += 1;
+        if (!analysis.quota_exhausted) {
+          console.log(`  ⏸️ Gemini 暫時失敗，暫不寫入未審核廣告：${raw.page_name}`);
+        }
+        continue;
+      }
 
       if (!analysis.is_taichung_project) {
         console.log(`  ↳ Gemini 排除非台中建案：${raw.page_name}`);
@@ -377,6 +417,10 @@ async function main() {
       }
 
       const pid = raw.page_id ? String(raw.page_id) : '';
+      if (pid && analysis.ai_source === 'gemini') {
+        geminiVerifiedIds.add(pid);
+      }
+
       const resolvedDistrict =
         analysis.district && analysis.district !== '台中市'
           ? analysis.district
@@ -453,33 +497,42 @@ async function main() {
   // 階段二：自動順藤摸瓜展開「已確認的台中建案粉專」其餘投放中廣告（單一粉專同步模式略過）
   const maxExpandPages = Number(process.env.MAX_EXPAND_PAGES ?? 70);
   if (!dryRun && singlePageIds.length === 0 && maxExpandPages > 0) {
-    const watchlistIds = new Set((WATCHLIST_PAGES || []).map((p) => String(p.page_id)));
-    const candidatePages = new Map();
-
-    const verifiedForExpand = buildVerifiedProjectPageIds(existingById.values());
-    for (const ad of existingById.values()) {
-      if (!ad.page_id || watchlistIds.has(String(ad.page_id))) continue;
-      const pid = String(ad.page_id);
-      if (!verifiedForExpand.has(pid)) continue;
-      if (!isStrictlyTaichungProject(ad, { verifiedPageIds: verifiedForExpand })) continue;
-      if (!candidatePages.has(pid)) candidatePages.set(pid, ad.page_name || pid);
-    }
-
-    // 優先展開「從未展開過」的粉專，其次才是「最久沒展開過」的粉專
-    const pagesToExpand = [...candidatePages.entries()]
-      .sort((a, b) => (expandedPagesMap[a[0]] || 0) - (expandedPagesMap[b[0]] || 0))
-      .slice(0, maxExpandPages)
-      .map(([page_id, label]) => ({ page_id, label }));
-
-    if (pagesToExpand.length > 0) {
+    if (requireGemini && areAllGeminiModelsExhausted()) {
       console.log(
-        `[Pipeline] 階段二：自動展開 ${pagesToExpand.length} / ${candidatePages.size} 個台中建案粉專，完整捲到底補齊所有投放中廣告...`
+        '[Pipeline] Gemini 今日免費額度已全數用滿，略過階段二粉專展開（保留待展開順序，16:00 重置後下次排程會優先補齊並以 AI 審核）。'
       );
-      const expandedAds = await fetchPagesByIds(pagesToExpand, {
-        onPageCompleted: recordPageCompletion,
+    } else {
+      const watchlistIds = new Set((WATCHLIST_PAGES || []).map((p) => String(p.page_id)));
+      const candidatePages = new Map();
+
+      // 僅展開已經過 Gemini 驗證的真實台中建案粉專，絕不順藤摸瓜展開未驗證的雜訊粉專！
+      const verifiedForExpand = buildVerifiedProjectPageIds(existingById.values(), {
+        geminiOnly: requireGemini,
       });
-      console.log(`[Pipeline] 階段二共掃描到 ${expandedAds.length} 組同粉專廣告，進行去重與補齊...`);
-      await ingestCandidates(expandedAds);
+      for (const ad of existingById.values()) {
+        if (!ad.page_id || watchlistIds.has(String(ad.page_id))) continue;
+        const pid = String(ad.page_id);
+        if (!verifiedForExpand.has(pid)) continue;
+        if (!isStrictlyTaichungProject(ad, { verifiedPageIds: verifiedForExpand })) continue;
+        if (!candidatePages.has(pid)) candidatePages.set(pid, ad.page_name || pid);
+      }
+
+      // 優先展開「從未展開過」的粉專，其次才是「最久沒展開過」的粉專
+      const pagesToExpand = [...candidatePages.entries()]
+        .sort((a, b) => (expandedPagesMap[a[0]] || 0) - (expandedPagesMap[b[0]] || 0))
+        .slice(0, maxExpandPages)
+        .map(([page_id, label]) => ({ page_id, label }));
+
+      if (pagesToExpand.length > 0) {
+        console.log(
+          `[Pipeline] 階段二：自動展開 ${pagesToExpand.length} / ${candidatePages.size} 個已驗證台中建案粉專，完整捲到底補齊所有投放中廣告...`
+        );
+        const expandedAds = await fetchPagesByIds(pagesToExpand, {
+          onPageCompleted: recordPageCompletion,
+        });
+        console.log(`[Pipeline] 階段二共掃描到 ${expandedAds.length} 組同粉專廣告，進行去重與補齊...`);
+        await ingestCandidates(expandedAds);
+      }
     }
   }
 
@@ -489,9 +542,17 @@ async function main() {
     console.log(
       `[Pipeline] 完成！總計 ${allAds.length} 組真實台中建案廣告（投放中 ${activeCount} 組，本次新增 ${newlyAdded.length} 組，預先排除非台中/非建案 ${preFilteredCount} 組省下等量 Gemini 額度）。`
     );
+    if (skippedNoGeminiCount > 0) {
+      console.log(
+        `  ⏸️ 本次有 ${skippedNoGeminiCount} 組候選新廣告因 Gemini 免費額度已用滿而暫不寫入（確保 0 雜訊！16:00 額度重置後下次排程會自動用 AI 審核入庫）。`
+      );
+      console.log(
+        `     （若緊急需要不經 AI 審核先入庫，可加上環境變數 ALLOW_UNVERIFIED_RULE=true 再執行）`
+      );
+    }
     if (ruleFallbackNewCount > 0) {
       console.log(
-        `  ℹ️ 其中 ${ruleFallbackNewCount} 組因 Gemini 暫時額度不足先以規則分類，額度重置後可執行 npm run reanalyze -- --push 補跑 AI 判讀。`
+        `  ℹ️ 其中 ${ruleFallbackNewCount} 組以規則分類入庫（未設定 GEMINI_API_KEY 或啟用 ALLOW_UNVERIFIED_RULE=true）。`
       );
     }
     for (const pid of singlePageIds) {

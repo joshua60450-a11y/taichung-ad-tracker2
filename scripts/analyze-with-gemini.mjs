@@ -17,7 +17,30 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, '../web');
 let cachedAiClient = null;
 let cachedAiKey = '';
-let dailyQuotaExhausted = false;
+const DEFAULT_MODEL_CHAIN = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const exhaustedModels = new Set();
+
+function getModelChain() {
+  const primary = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  if (process.env.NO_MODEL_FALLBACK === 'true') return [primary];
+  return [...new Set([primary, ...DEFAULT_MODEL_CHAIN])];
+}
+
+function isDailyQuotaError(err) {
+  const msg = String(err?.message || '');
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    (status === 429 || /RESOURCE_EXHAUSTED|429/.test(msg)) &&
+    /per day|daily|GenerateRequestsPerDay|limit:\s*0/i.test(msg)
+  );
+}
+
+/**
+ * 檢查免費備援模型鏈（預設 gemini-3.5-flash-lite → gemini-3.1-flash-lite）是否已全部達今日上限
+ */
+export function areAllGeminiModelsExhausted() {
+  return getModelChain().every((m) => exhaustedModels.has(m));
+}
 
 // 嚴格的「台中市市話」格式（相容半/全形括號 (04)/（04）、空格/橫線/點號、以及 10 碼純數字 0422558888，絕不誤判 8 碼日期）
 const TAICHUNG_PHONE_RE =
@@ -39,17 +62,17 @@ const OTHER_CITY_RE =
 const OTHER_CITY_FORMAL_RE =
   /(台北市|臺北市|新北市|基隆市|桃園市|新竹市|新竹縣|苗栗縣|苗栗市|彰化縣|彰化市|南投縣|南投市|雲林縣|嘉義市|嘉義縣|台南市|臺南市|高雄市|屏東縣|屏東市|宜蘭縣|宜蘭市|花蓮縣|花蓮市|台東縣|臺東縣)/;
 
-// 100% 明確「非新建案」的內文排除詞（絕不放入健身房、瑜伽、身心靈、廚具、家具、診所、補習班等建案公設／生活機能常用詞！）
+// 100% 明確「非新建案」的內文排除詞（絕不放入健身房、瑜伽、身心靈、廚具、家具、診所、補習班等建案公設／生活機能常用詞，也不放代銷法定揭露的經紀人詞！）
 const NON_PROJECT_BODY_RE =
-  /(中古屋|二手屋|房仲|永慶不動產|永慶房屋|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀不動產|套房出租|包租代管|法拍屋|貸款代辦|二胎房貸|窗簾專賣|搬家公司|冷氣清洗|洗衣機清洗|裝潢統包|油漆工程|水電維修|衛浴改裝|地板施工|採光罩施工|鐵皮屋搭建|能量屋|佛教密宗|穢跡金剛|奇蹟課程|轉魔成佛|塔羅占卜|算命|紫微斗數|梵唱|財寶福袋|開運招財|水晶手鍊|微整形|美容美甲)/;
+  /(中古屋|二手屋|房仲|永慶不動產|永慶房屋|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀不動產|屋主超想賣|屋主急售|屋主惜售|屋主自售|屋主誠售|屋主割愛|屋主降價|低於實價登錄|低於實登|增建滿|(?:\d+米)?活巷|AI清空|專任委託|獨家專任|一般委託|仲介費|物件編號|物件特色|秒殺案|超級秒殺|屋齡\s*[1-9]\d*\s*年|孝親透天|墨爾本|雪梨(?!歌劇院)|布里斯本|黃金海岸|澳洲置產|澳洲房產|東京置產|大阪置產|日本置產|日本房產|泰國置產|曼谷置產|馬來西亞置產|吉隆坡置產|杜拜置產|杜拜房產|英國置產|倫敦置產|美國置產|柬埔寨置產|越南置產|新加坡置產|海外置產|海外房產|海外不動產|澳幣|日圓|泰銖|英鎊|美金|台幣[\d,.]+萬起|月租收入|每月[\d,.]+萬\+?租金收入|套房出租|包租代管|法拍屋|貸款代辦|二胎房貸|窗簾專賣|搬家公司|冷氣清洗|洗衣機清洗|清洗[^\n，。！!]{0,6}(?:水塔|水管)|洗水塔|洗水管|水塔清洗|水管清洗|通水管|通馬桶|居家清潔|抓漏|除蟲消毒|試躺|睡姿|枕頭|裝潢統包|油漆工程|水電維修|衛浴改裝|地板施工|採光罩施工|鐵皮屋搭建|能量屋|佛教密宗|穢跡金剛|奇蹟課程|轉魔成佛|塔羅占卜|算命|紫微斗數|梵唱|財寶福袋|開運招財|水晶手鍊|微整形|美容美甲)/;
 
 // 僅檢查「粉專名稱（page_name）」的非建案產業詞（絕不掃 CTA 標題 link_title，避免誤殺建案寫「買房送裝潢」「大客餐廳」「鄰近咖啡廳」）
 const NON_PROJECT_HEADER_RE =
-  /(中古屋|二手屋|房仲|不動產|好房網|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|遠見房屋|有巢氏|大家房屋|東森房屋|太平洋房屋|群義房屋|租屋|套房出租|包租代管|窗簾|家具|傢俱|沙發|床墊|搬家|冷氣清洗|洗衣機清洗|室內設計|裝潢|油漆|水電|廚具|系統櫃|採光罩|鐵皮屋|貸款代辦|二胎|法拍|身心靈|能量屋|靈性|佛教|密宗|占卜|塔羅|算命|命理|紫微|神明|法會|水晶|醫美|微整形|牙醫|植牙|診所|醫師|護理之家|月子中心|補習班|健身房|瑜伽|瑜珈|美容|美甲|美睫|解謎館|密室逃脫|運動島|糊焦瞎|胡椒蝦|燒肉|火鍋|拉麵|咖啡廳|早午餐|手搖飲|餐廳|小吃|民宿|汽車旅館)/;
+  /(中古屋|二手屋|房仲|不動產|好房網|永慶|信義房屋|台灣房屋|住商不動產|中信房屋|21世紀|遠見房屋|有巢氏|大家房屋|東森房屋|太平洋房屋|群義房屋|買厝|賣厝|台中房產|海外置產|Ray\s*White|租屋|套房出租|包租代管|窗簾|家具|傢俱|傢飾|家居|寢具|枕頭|海絲騰|沙發|床墊|搬家|清洗|清潔|水塔|水管|室內設計|空間設計|設計\s*$|\bDesign\b|裝潢|油漆|水電|廚具|系統櫃|採光罩|鐵皮屋|貸款代辦|二胎|法拍|身心靈|能量屋|靈性|佛教|密宗|占卜|塔羅|算命|命理|紫微|神明|法會|水晶|醫美|微整形|牙醫|植牙|診所|醫師|護理之家|月子中心|補習班|健身房|瑜伽|瑜珈|美容|美甲|美睫|解謎館|密室逃脫|運動島|糊焦瞎|胡椒蝦|燒肉|火鍋|拉麵|咖啡廳|早午餐|手搖飲|餐廳|小吃|民宿|汽車旅館)/i;
 
-// 建案 / 預售屋 / 新成屋正向特徵（支援中文數字兩房/三房與 en-dash 2–3 房，排除立即預約/線上預約/早鳥/公開等跨行業通用詞）
+// 建案 / 預售屋 / 新成屋正向特徵（移除裸 \d{2}坪 以免誤抓裝潢/中古單戶；支援中文數字兩房/三房與 en-dash 2–3 房）
 const REAL_ESTATE_PROJECT_RE =
-  /(建案|新建案|預售|新成屋|全新成屋|全新落成|成屋|賞屋|預約賞屋|預約鑑賞|新案鑑賞|新案鑒賞|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|低首付|訂簽|工程零付款|重劃區|建商|建設|地產|完銷|純住宅|智慧住宅|住宅大樓|好宅|豪宅|精品宅|飯店宅|花園宅|水岸宅|公園宅|景觀宅|森態宅|學區宅|捷運宅|高鐵宅|高鐵地王|坪效|公設|[1-4]\s*房|[一二兩三四]房|純[1-4]房|\d{2}\s*[~～\-－–—]\s*\d{2}\s*坪|\d{2}坪|地坪|建坪|透天|別墅|電梯別墅|成家價|字頭|首購|換屋|開案|潛銷|限量戶|廣告戶|交屋|新案|戶型|平面車位|基地位置|幸福基地|雙衛|邊間|棟距|建蔽率|制震|耐震|梯戶比|地上\d+層|免管理費|防水保固|冠德|順天|茂洋|亞昕|豐邑|富宇|遠雄|惠宇|興富發|精銳|陸府|寶輝|登陽|鉅虹|大城|坤悅|長虹|總太|國泰建設|櫻花建設|聯聚|龍寶|由鉅|忠泰|雙橡園|慶山|國聚|磐鈺|寶佳|麗寶|勝美|和築|佳泰|太子建設|久樘|坤聯發|德鑫|新業|元城|聚合發|親家|允將|立彩|漢宇|達麗|大華建設|鴻邑|富旺|理仁|宏銓|銳宇|佳福|和宜|協勝|勝興|世朋|永盛昌|新峻|宏廈|嘉麗|勤碩|品順|盛築|育堂)/;
+  /(建案|新建案|預售|新成屋|全新成屋|全新落成|成屋|賞屋|預約賞屋|預約鑑賞|新案鑑賞|新案鑒賞|接待中心|接待會館|禮賓專線|貴賓專線|鑑賞專線|首付|低首付|訂簽|工程零付款|重劃區|建商|建設|地產|完銷|純住宅|智慧住宅|住宅大樓|好宅|豪宅|精品宅|飯店宅|花園宅|水岸宅|公園宅|景觀宅|森態宅|學區宅|捷運宅|高鐵宅|高鐵地王|坪效|公設|[1-4]\s*房|[一二兩三四]房|純[1-4]房|\d{2}\s*[~～\-－–—]\s*\d{2}\s*坪|地坪|建坪|透天|別墅|電梯別墅|成家價|字頭|首購|換屋|開案|潛銷|限量戶|廣告戶|交屋|新案|戶型|平面車位|基地位置|幸福基地|雙衛|邊間|棟距|建蔽率|制震|耐震|梯戶比|地上\d+層|免管理費|防水保固|冠德|順天|茂洋|亞昕|豐邑|富宇|遠雄|惠宇|興富發|精銳|陸府|寶輝|登陽|鉅虹|大城|坤悅|長虹|總太|國泰建設|櫻花建設|聯聚|龍寶|由鉅|忠泰|雙橡園|慶山|國聚|磐鈺|寶佳|麗寶|勝美|和築|佳泰|太子建設|久樘|坤聯發|德鑫|新業|元城|聚合發|親家|允將|立彩|漢宇|達麗|大華建設|鴻邑|富旺|理仁|宏銓|銳宇|佳福|和宜|協勝|勝興|世朋|永盛昌|新峻|宏廈|嘉麗|勤碩|品順|盛築|育堂)/;
 
 /**
  * 檢查單則廣告本身是否為「明確的台中建案」（含失敗原因供 npm run clean 透明顯示）
@@ -133,20 +156,29 @@ export function explainTaichungProjectCheck(adLike, options = {}) {
 /**
  * 從現有廣告集合找出「至少有一則明確符合台中建案特徵、且非黑名單」的粉專 ID，
  * 讓這些真實建案粉專底下的極短文案／純圖影前導廣告不會被誤刪，
- * 同時完全擋掉「天使能量屋」「糊焦瞎」這類整頁都沒有建案廣告的雜訊粉專！
+ * 同時絕不信任未經 Gemini 審核的 `ai_source === 'rule'` 雜訊粉專！
+ * @param {Iterable<object>} ads
+ * @param {{ geminiOnly?: boolean }} [options]
  */
-export function buildVerifiedProjectPageIds(ads) {
+export function buildVerifiedProjectPageIds(ads, options = {}) {
+  const { geminiOnly = false } = options;
   const verified = new Set();
   for (const ad of ads || []) {
     const pid = ad?.page_id ? String(ad.page_id) : '';
     if (!pid) continue;
+    // 絕不信任規則降級入庫的廣告（防止「蔚來好宅」「大輔傢飾」等未審核粉專被自動展開或連坐保留）
+    if (ad.ai_source === 'rule') continue;
+    if (geminiOnly && ad.ai_source !== 'gemini' && !ad.from_watchlist) continue;
     const pageName = String(ad.page_name || '');
     const fullText = [ad.page_name, ad.project_name, ad.link_title, ad.ad_copy, ad.link_description]
       .filter(Boolean)
       .join(' ');
     if (NON_PROJECT_HEADER_RE.test(pageName) || NON_PROJECT_BODY_RE.test(fullText)) continue;
     if (OTHER_PHONE_RE.test(fullText) && !TAICHUNG_PHONE_RE.test(fullText)) continue;
-    if (REAL_ESTATE_PROJECT_RE.test(fullText) && (TAICHUNG_EXCLUSIVE_RE.test(fullText) || TAICHUNG_PHONE_RE.test(fullText))) {
+    if (
+      ad.from_watchlist ||
+      (REAL_ESTATE_PROJECT_RE.test(fullText) && (TAICHUNG_EXCLUSIVE_RE.test(fullText) || TAICHUNG_PHONE_RE.test(fullText)))
+    ) {
       verified.add(pid);
     }
   }
@@ -202,11 +234,13 @@ const SYSTEM_PROMPT = `你是台灣房地產數位行銷分析師，專門分析
 請根據提供的廣告粉專名稱、廣告文案（以及若有提供的廣告圖片），嚴格回傳 JSON 格式，不要加上任何額外說明文字。
 
 嚴格判斷規則：
-1. is_taichung_project：
+1. is_taichung_project（請**同時檢查文字與附圖**，寧可嚴格也絕不誤放雜訊）：
    - **只有**當建案基地明確位於「台中市」且屬於「新建案 / 預售屋 / 新成屋 / 建商代銷推案」時才為 true。
-   - 若輸入附有「**已確認為台中市建案粉專**」的備註，代表同粉專其他廣告已驗證位於台中；就算本則為極短前導／開箱文案未重複寫出「台中」，**只要沒有明確屬於外縣市或非建案產業，就必須判為 true**。
-   - **嚴格排除**任何其他縣市（如雙北、桃園青埔/A7/A20、新竹竹北、苗栗頭份竹南、彰化員林、南投草屯、雲林嘉義、台南南科/安平、高雄左營/楠梓等），即使它們文案寫「15分鐘到台中高鐵」也必須是 false！
-   - **嚴格排除**中古屋房仲、租屋、窗簾、家具、室內設計裝潢、貸款、診所、宗教身心靈、餐飲等非建案廣告。
+   - 若輸入附有「**已確認為台中市建案粉專**」的備註，代表同粉專其他廣告已由 AI 驗證為台中新建案；就算本則為極短前導／開箱文案未重複寫出「台中」，**只要沒有明確屬於外縣市、中古屋或非建案產業，就必須判為 true**。
+   - **嚴格排除外縣市**：任何其他縣市（雙北、桃園青埔/A7/A20、新竹竹北、苗栗頭份竹南、彰化員林、南投草屯、雲林嘉義、台南南科/安平、高雄左營/楠梓等），即使文案寫「15分鐘到台中高鐵」也必須為 false！
+   - **嚴格排除海外房產與說明會**：澳洲（墨爾本/雪梨/布里斯本/黃金海岸）、日本（東京/大阪）、泰國（曼谷）、馬來西亞、杜拜、歐美等海外置產／租金投報廣告，**即使在台中飯店（如李方艾美、林酒店、日月千禧）舉辦說明會也必須為 false！**
+   - **嚴格排除中古屋／二手屋／個人房仲物件**：凡出現「開價」「屋主急售/超想賣/自售/降價」「低於實價登錄」「增建滿」「活巷」「AI清空圖」「秒殺案」「物件特色」「屋齡多年」「孝親透天」等，**或圖片明顯為老舊透天、傳統瓷磚外牆、鐵皮加蓋、貼紅春聯舊宅、有人居住雜物實拍照**，一律必須為 false！
+   - **嚴格排除非新建案產業**：室內設計／空間設計／舊屋翻新裝潢、家具／傢飾／家居／床墊／枕頭／寢具／窗簾、居家清潔／清洗水塔／清洗水管／冷氣清洗、租屋、包租代管、貸款、診所、宗教身心靈、餐飲、活動展演等，一律必須為 false！
 2. primary_appeal：必須從以下清單中選出「最核心的 1 個」主訴求：
 ${APPEAL_CATEGORIES.map((c) => `- ${c.label}（${c.description}）`).join('\n')}
 3. secondary_appeals：從上述清單中選出**確實有在文案或圖片中明確主打**的其他次訴求（0 到 3 個，不可與 primary_appeal 重複；沒特別強調的不要硬湊）。
@@ -340,13 +374,14 @@ function parseGeminiJson(rawText) {
 }
 
 /**
- * 使用 Gemini Free API 分析單則廣告
+ * 使用 Gemini Free API 分析單則廣告（排程模式支援 3.5-flash-lite → 3.1-flash-lite 免費額度自動備援切換）
  * @param {object} rawAd
- * @param {{ throwOnError?: boolean, verifiedPageIds?: Set<string> }} [options]
+ * @param {{ throwOnError?: boolean, verifiedPageIds?: Set<string>, trustedGeminiPageIds?: Set<string> }} [options]
  */
 export async function analyzeAdWithGemini(rawAd, options = {}) {
-  const { throwOnError = false, verifiedPageIds } = options;
+  const { throwOnError = false, verifiedPageIds, trustedGeminiPageIds } = options;
   const checkOpts = verifiedPageIds ? { verifiedPageIds } : {};
+  const trustedSet = trustedGeminiPageIds ?? verifiedPageIds;
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     if (throwOnError) {
@@ -355,13 +390,18 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
     return fallbackRuleAnalyze(rawAd, checkOpts);
   }
 
-  // 在排程模式（throwOnError=false）下，若本輪已遇到今日免費額度用滿，直接走規則分類避免浪費時間重複撞 429
-  if (!throwOnError && dailyQuotaExhausted) {
-    return fallbackRuleAnalyze(rawAd, checkOpts);
+  const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const modelsToTry = throwOnError
+    ? [primaryModel]
+    : getModelChain().filter((m) => !exhaustedModels.has(m));
+
+  // 在排程模式（throwOnError=false）下，若所有免費模型今日額度皆已用滿，立即回傳 quota_exhausted 避免重複撞 429
+  if (!throwOnError && modelsToTry.length === 0) {
+    return { ...fallbackRuleAnalyze(rawAd, checkOpts), quota_exhausted: true };
   }
 
   const pid = rawAd.page_id ? String(rawAd.page_id) : '';
-  const isTrustedTaichungPage = Boolean(rawAd.from_watchlist || (pid && verifiedPageIds?.has(pid)));
+  const isTrustedTaichungPage = Boolean(rawAd.from_watchlist || (pid && trustedSet?.has(pid)));
 
   try {
     if (!cachedAiClient || cachedAiKey !== apiKey) {
@@ -371,7 +411,7 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
     }
 
     const trustedNote = isTrustedTaichungPage
-      ? '備註：此粉專已確認為台中市建案粉專；若為極短前導/開箱文案未重複提及「台中」，只要沒有明確屬於外縣市或非建案產業，is_taichung_project 請回傳 true。\n'
+      ? '備註：此粉專已確認為台中市建案粉專；若為極短前導/開箱文案未重複提及「台中」，只要沒有明確屬於外縣市、中古屋或非建案產業，is_taichung_project 請回傳 true。\n'
       : '';
 
     const parts = [
@@ -387,16 +427,56 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
       parts.push({ inlineData: imgData });
     }
 
-    const modelName = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-    const response = await cachedAiClient.models.generateContent({
-      model: modelName,
-      contents: [{ role: 'user', parts }],
-      config: {
-        systemInstruction: SYSTEM_PROMPT,
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    });
+    let response = null;
+    let usedModel = modelsToTry[0];
+
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const modelName = modelsToTry[i];
+      try {
+        response = await cachedAiClient.models.generateContent({
+          model: modelName,
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction: SYSTEM_PROMPT,
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          },
+        });
+        usedModel = modelName;
+        break;
+      } catch (err) {
+        if (throwOnError) throw err;
+        const msg = String(err?.message || '');
+        const status = Number(err?.status || err?.code || 0);
+        const isNotFound = status === 404 || /NOT_FOUND|no longer available/i.test(msg);
+
+        if (isDailyQuotaError(err) || isNotFound) {
+          exhaustedModels.add(modelName);
+          const nextModel = modelsToTry[i + 1];
+          if (nextModel) {
+            console.warn(
+              `[Gemini] 模型 ${modelName} ${
+                isNotFound ? '目前無法使用' : '今日免費額度已用滿'
+              }，自動切換備援模型 ${nextModel}（免費額度獨立計算）...`
+            );
+            continue;
+          }
+          console.warn(
+            '[Gemini] 所有免費模型（' +
+              getModelChain().join(' / ') +
+              '）今日額度皆已用滿，本輪不再寫入未經 AI 審核的新廣告（16:00 重置後下次排程會自動補抓審核）。'
+          );
+          return { ...fallbackRuleAnalyze(rawAd, checkOpts), quota_exhausted: true };
+        }
+
+        console.warn(`[Gemini] 廣告 ${rawAd.ad_id} 分析失敗（${modelName}）:`, msg);
+        return fallbackRuleAnalyze(rawAd, checkOpts);
+      }
+    }
+
+    if (!response) {
+      return { ...fallbackRuleAnalyze(rawAd, checkOpts), quota_exhausted: areAllGeminiModelsExhausted() };
+    }
 
     const parsed = parseGeminiJson(response.text);
     const meta = response.usageMetadata || {};
@@ -424,7 +504,7 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
     }
 
     const ruleOk = isStrictlyTaichungProject(rawAd, checkOpts);
-    // 若為已驗證的台中建案粉專且通過嚴格規則檢查（無外縣市電話/地名、非黑名單），保留極短前導/影片文案不被誤殺
+    // 僅對「已由 Gemini 驗證或手動指定」的台中建案粉專，保留極短前導/影片文案不被誤殺
     const isVeryShortTeaser = (rawAd.ad_copy || '').trim().length < 60 && !rawAd.link_title;
     const finalIsTaichung = ruleOk && (Boolean(parsed.is_taichung_project) || (isTrustedTaichungPage && isVeryShortTeaser));
 
@@ -441,7 +521,7 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
       cta_type: (parsed.cta_type || '預約賞屋').trim(),
       ai_summary: (parsed.ai_summary || '').trim(),
       ai_source: 'gemini',
-      ai_model: modelName,
+      ai_model: usedModel,
       used_image: Boolean(imgData),
       usage: {
         promptTokenCount: promptTokens,
@@ -452,16 +532,7 @@ export async function analyzeAdWithGemini(rawAd, options = {}) {
     };
   } catch (err) {
     if (throwOnError) throw err;
-    const msg = String(err?.message || '');
-    if (
-      (err?.status === 429 || /RESOURCE_EXHAUSTED|429/.test(msg)) &&
-      /per day|daily|GenerateRequestsPerDay|limit:\s*0/i.test(msg)
-    ) {
-      dailyQuotaExhausted = true;
-      console.warn('[Gemini] 今日免費額度已用滿，本輪剩餘新廣告將先以規則分類存檔（16:00 重置後可跑 npm run reanalyze 補跑）。');
-    } else {
-      console.warn(`[Gemini] 廣告 ${rawAd.ad_id} 分析失敗，切換規則分類:`, msg);
-    }
+    console.warn(`[Gemini] 廣告 ${rawAd.ad_id} 分析失敗:`, String(err?.message || ''));
     return fallbackRuleAnalyze(rawAd, checkOpts);
   }
 }
